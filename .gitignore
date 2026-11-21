@@ -1,2 +1,10 @@
 node_modules/
+dist/
 .env
+.env.local
+.DS_Store
+# recreated by npm run setup:assets on every install and build
+public/pyodide/
+public/wheels/
+.preview.log
+.preview.pid

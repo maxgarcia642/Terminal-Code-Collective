@@ -1,0 +1,24 @@
+# Only the edge function holds ENGINE_KEY. Everything else gets 403.
+{$ENGINES_HOST} {
+	request_body {
+		max_size 1MB
+	}
+
+	@nokey not header X-TCC-Key {$ENGINE_KEY}
+	respond @nokey "forbidden" 403
+
+	handle_path /piston/* {
+		reverse_proxy piston:2000
+	}
+
+	handle_path /judge0/* {
+		reverse_proxy judge0-server:2358
+	}
+
+	respond 404
+
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+	}
+}

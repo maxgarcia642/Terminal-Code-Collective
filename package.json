@@ -1,23 +1,52 @@
 {
-  "name": "coding-terminal-collective",
-  "version": "1.0.0",
+  "name": "terminal-code-collective",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Matrix-themed browser terminal that runs the Garcia school-coding collectives live in the browser, plus batch execution on a self-hosted backend. No generative AI anywhere in the runtime.",
   "type": "module",
+  "license": "MIT",
+  "author": "Maximiliano Garcia",
+  "homepage": "https://garciacode-terminalcollective.bolt.host/",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
+    "setup:assets": "node scripts/copy-pyodide.mjs && node scripts/fetch-wheels.mjs",
+    "predev": "npm run setup:assets && npm run generate",
     "dev": "vite",
+    "prebuild": "npm run setup:assets && npm run generate",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview --port 4173 --strictPort",
+    "generate": "node scripts/generate-codedata.mjs",
+    "sync": "node scripts/sync.mjs",
+    "check-sync": "node scripts/check-sync.mjs",
+    "check-languages": "node scripts/check-languages.mjs",
+    "build:wasm": "bash scripts/build-cpp-wasm.sh",
+    "test": "tsc -p tsconfig.json && vitest run",
+    "test:e2e": "node tests/e2e/live.e2e.mjs",
+    "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@codemirror/lang-cpp": "^6.0.2",
-    "@codemirror/lang-java": "^6.0.1",
-    "@codemirror/lang-javascript": "^6.2.1",
-    "@codemirror/lang-python": "^6.1.3",
-    "@codemirror/state": "^6.4.0",
-    "@codemirror/view": "^6.23.0",
-    "@codemirror/theme-one-dark": "^6.1.2",
-    "codemirror": "^6.0.1"
+    "@astral-sh/ruff-wasm-web": "^0.17.5",
+    "@codemirror/lang-cpp": "^6.0.3",
+    "@codemirror/lang-java": "^6.0.2",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "@codemirror/view": "^6.43.15",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "codemirror": "^6.0.2",
+    "pyodide": "^314.0.8"
   },
   "devDependencies": {
-    "vite": "^5.0.0"
+    "@types/node": "^26.6.6",
+    "cockatiel": "^4.0.0",
+    "hono": "^4.13.19",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.0",
+    "zod": "^4.6.7"
   }
 }

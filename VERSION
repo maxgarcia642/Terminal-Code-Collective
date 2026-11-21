@@ -1,0 +1,7 @@
+Terminal-Code-Collective 3.0.0
+Build: 2026-11-17
+Tier 1 (live, in the browser): Python 3.14 via Pyodide 314.0.8; C++ collective as WASI
+Tier 2 (batch): self-hosted Piston + Judge0 behind the code-executor edge function
+Tests: 61 unit (npm test) · 10 end-to-end in Chromium (npm run test:e2e)
+Predecessor: https://garciacode-terminalcollective.bolt.host/
+Companion write-up: Garcia_Before_the_Assistant.docx

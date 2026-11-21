@@ -1,0 +1,16 @@
+# Languages to install on Piston, one per line. "language" takes the newest
+# version Piston offers; "language=version" pins one. Keep this in step with
+# src/data/languages.json — scripts/check-languages.mjs fails when they drift.
+python
+java
+gcc
+node
+typescript
+go
+rust
+ruby
+bash
+lua
+haskell
+brainfuck
+lolcode

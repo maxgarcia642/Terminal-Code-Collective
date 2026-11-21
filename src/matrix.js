@@ -1,3 +1,4 @@
+
 export function initMatrix() {
   const canvas = document.getElementById('matrix-bg');
   if (!canvas) return;
@@ -190,3 +191,5 @@ export function initMatrix() {
     canvas.height = window.innerHeight;
   });
 }
+
+

@@ -1,0 +1,26 @@
+{
+  "generatedFrom": "/home/claude/build/Terminal-Code-Collective/collectives",
+  "entries": [
+    {
+      "export": "pythonCode",
+      "file": "garcia_python_collective.py",
+      "sha256": "7798de77083c61d6",
+      "lines": 1514,
+      "bytes": 60925
+    },
+    {
+      "export": "javaCode",
+      "file": "garcia_java_collective.java",
+      "sha256": "365846ddcea348a5",
+      "lines": 656,
+      "bytes": 28440
+    },
+    {
+      "export": "cppCode",
+      "file": "garcia_cpp_collective.cpp",
+      "sha256": "d126bb6b1648f3f6",
+      "lines": 260,
+      "bytes": 10745
+    }
+  ]
+}

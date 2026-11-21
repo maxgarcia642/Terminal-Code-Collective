@@ -1,9 +1,11 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Coding Terminal Collective - Matrix Edition</title>
+  <title>Coding Terminal Collective</title>
+  <meta name="description" content="A Matrix-themed browser terminal that runs Maximiliano Garcia's Python, Java and C++ coursework live, with real keyboard input and no AI in the loop.">
   <link rel="stylesheet" href="/src/style.css">
 </head>
 <body>
@@ -12,25 +14,21 @@
   <div id="info-popup" class="info-popup">
     <div class="info-popup-content">
       <button class="close-popup" id="close-popup">X</button>
-      <h2>Multi-Language Execution Support</h2>
-      <p>This terminal supports <strong>100+ programming languages</strong> through multiple execution APIs with smart fallback routing:</p>
-      <p class="note"><strong>Note:</strong> Your code must be applicable with a batch input execution model since the code runs on remote execution services where real-time interactive input isn't possible, all inputs are collected upfront from stdin, and are even retrieved sequentially using a next_input() function.</p>
-      <h3>Execution Providers:</h3>
+      <h2>How code runs here</h2>
+      <h3>Live, in your browser</h3>
+      <p>The program runs on your own machine and waits for you to type, the way a real terminal does. Nothing is sent to a server.</p>
+      <ul id="live-language-list"></ul>
+      <h3>Batch, on the self-hosted backend</h3>
+      <p class="note">Batch programs get all of their input up front: queue each line in the box under the terminal, then press EXECUTE. This needs the backend in <code>backend/</code> to be running.</p>
+      <p id="batch-status" class="note">Checking the backend…</p>
+      <ul id="batch-language-list"></ul>
+      <h3>Keys</h3>
       <ul>
-        <li><strong>Piston API</strong> (Primary) - 80+ languages including esoterics: Brainfuck, LOLCODE, Rockstar, Befunge-93, Cow, Emojicode, Vyxal</li>
-        <li><strong>Judge0 CE</strong> - 60+ languages: C/C++, Java, Python, Go, Rust, Fortran, Assembly (NASM), Pascal, Ada</li>
-        <li><strong>Glot.io</strong> - Functional/esoteric: Mercury, Idris, Nix, OCaml, Raku, ATS, Elm, Guile</li>
+        <li><strong>Enter</strong> sends the line you typed</li>
+        <li><strong>Ctrl+C</strong> or <strong>STOP</strong> interrupts the program</li>
+        <li><strong>Ctrl+D</strong> on an empty line sends end-of-input</li>
       </ul>
-      <h3>Popular Languages:</h3>
-      <p>Python, JavaScript, TypeScript, Java, C, C++, C#, Go, Rust, Ruby, PHP, Swift, Kotlin, Scala, R, Perl, Lua, Bash, Haskell, Elixir, Clojure, F#, Dart, Julia, Nim, Crystal, OCaml, Pascal, Fortran, COBOL, D, Groovy, Lisp, Prolog, Erlang, and many more!</p>
-      <h3>How to Use:</h3>
-      <ol>
-        <li>Upload a file OR paste/type code directly</li>
-        <li>The system auto-detects your language</li>
-        <li>Click EXECUTE to run your code</li>
-        <li>The smart router tries multiple APIs for best results</li>
-      </ol>
-      <p class="note"><strong>Note:</strong> Type your input in the input box at the bottom of the output terminal before clicking Execute, or use the sample code which has interactive menus built-in. All inputs are sent to the program when executed.</p>
+      <p class="note">Feedback from <strong>ANALYZE</strong> comes from lint rules and complexity counts (Ruff, Lizard). No AI is used anywhere on this site.</p>
     </div>
   </div>
 
@@ -44,16 +42,16 @@
             <button class="clear-output-btn" id="clear-output-btn" title="Clear Output">CLEAR</button>
           </div>
           <div class="output-wrapper">
-            <pre id="output-display">Ready to execute code...</pre>
+            <div id="output-display" class="xterm-host" role="region" aria-label="Program output terminal"></div>
           </div>
           <div class="terminal-input-container">
             <span class="terminal-input-prompt">&gt;</span>
-            <input type="text" id="terminal-input" placeholder="Type input here and press Enter or Send..." autocomplete="off">
+            <input type="text" id="terminal-input" placeholder="Type in the terminal above, or here and press Enter" autocomplete="off">
             <button class="send-input-btn" id="send-input-btn">Send</button>
           </div>
           <div class="output-footer">
             <span class="output-status" id="output-status">Standby</span>
-            <span class="supported-langs">100+ Languages via Multi-API</span>
+            <span class="supported-langs" id="supported-langs">Live: Python · C++ &nbsp;|&nbsp; Batch: self-hosted backend</span>
           </div>
         </div>
       </div>
@@ -70,10 +68,16 @@
             CODING TERMINAL COLLECTIVE
             <span class="title-bracket">&#9654;</span>
           </div>
-          <button class="execute-btn" id="execute-btn">
-            <span class="btn-icon">&#9654;</span>
-            <span class="btn-text">EXECUTE</span>
-          </button>
+          <div class="header-actions">
+            <button class="analyze-btn" id="analyze-btn" title="Lint and complexity report (no AI)">
+              <span class="btn-icon">&#9881;</span>
+              <span class="btn-text">ANALYZE</span>
+            </button>
+            <button class="execute-btn" id="execute-btn">
+              <span class="btn-icon">&#9654;</span>
+              <span class="btn-text">EXECUTE</span>
+            </button>
+          </div>
         </div>
 
         <div class="tabs">
@@ -128,6 +132,14 @@
     </div>
   </div>
 
+  <div class="turtle-window" id="turtle-window" aria-hidden="true">
+    <div class="turtle-titlebar">
+      <span id="turtle-title">Python Turtle Graphics</span>
+      <button class="turtle-close" id="turtle-close">CLOSE</button>
+    </div>
+    <canvas id="turtle-canvas" width="400" height="400"></canvas>
+  </div>
+
   <div class="terminal-off-overlay" id="terminal-off-overlay">
     <div class="power-on-container">
       <button class="power-on-btn" id="power-on-btn">
@@ -148,9 +160,17 @@
         and feel free to check out
         <a href="https://maxgarcia642.github.io/" target="_blank" rel="noopener noreferrer">My Other Projects</a>.
       </p>
+      <p class="provenance">
+        Rebuilt 2026. The first version of this site, generated with Bolt, is preserved at
+        <a href="https://garciacode-terminalcollective.bolt.host/" target="_blank" rel="noopener noreferrer">garciacode-terminalcollective.bolt.host</a>.
+        Source: <a href="https://github.com/maxgarcia642/Terminal-Code-Collective" target="_blank" rel="noopener noreferrer">Terminal-Code-Collective</a> ·
+        <a href="https://github.com/maxgarcia642/Original-School-Coding" target="_blank" rel="noopener noreferrer">Original-School-Coding</a>.
+      </p>
     </div>
   </footer>
 
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>
+
+

@@ -1,0 +1,22 @@
+{
+  "$comment": "What the site claims it can run. scripts/check-languages.mjs compares the batch list with what the self-hosted engines report and fails when a claimed language is missing. Edit this file, not the HTML.",
+  "live": [
+    { "language": "python", "label": "Python 3.14", "how": "Pyodide (CPython compiled to WebAssembly), in your browser", "input": "interactive" },
+    { "language": "cpp-collective", "label": "C++ (the PF1 collective)", "how": "precompiled to WebAssembly, in your browser", "input": "interactive" }
+  ],
+  "batch": [
+    { "language": "java", "label": "Java" },
+    { "language": "c", "label": "C" },
+    { "language": "c++", "label": "C++" },
+    { "language": "javascript", "label": "JavaScript (Node)" },
+    { "language": "typescript", "label": "TypeScript" },
+    { "language": "go", "label": "Go" },
+    { "language": "rust", "label": "Rust" },
+    { "language": "ruby", "label": "Ruby" },
+    { "language": "bash", "label": "Bash" },
+    { "language": "lua", "label": "Lua" },
+    { "language": "haskell", "label": "Haskell" },
+    { "language": "brainfuck", "label": "Brainfuck" },
+    { "language": "lolcode", "label": "LOLCODE" }
+  ]
+}

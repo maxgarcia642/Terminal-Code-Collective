@@ -1,3 +1,4 @@
+
 export const LANGUAGES = {
   PYTHON: 'python',
   JAVASCRIPT: 'javascript',
@@ -159,3 +160,5 @@ export function getLanguageDisplayName(language) {
 export function getSupportedLanguages() {
   return Object.values(LANGUAGES);
 }
+
+

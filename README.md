@@ -1,214 +1,138 @@
-# 🖥️ Coding Terminal Collective - Matrix Edition
+# Terminal-Code-Collective
 
-A **modern web-based code execution platform** that brings together my programming journey from high school to college, revamped with cutting-edge web technologies and a stunning Matrix-inspired interface.
+A Matrix-themed browser terminal that runs Maximiliano Garcia's Python, Java
+and C++ coursework, and code you paste or upload. Python and the C++ collective
+run **live in your browser**: the program waits for you to type, Ctrl+C
+interrupts it, and nothing is sent to a server. No generative AI is used
+anywhere on the site.
 
-## 🎓 The Story Behind This Project
+- First version (2026, generated with Bolt), preserved:
+  <https://garciacode-terminalcollective.bolt.host/>
+- The programs it runs: `Original-School-Coding`
+- Companion write-up: *Before the Assistant* (`Garcia_Before_the_Assistant.docx`)
 
-During my educational journey through computer science, I created dozens of programming projects across different languages and courses:
-- **Python** - High School Computer Science
-- **Java** - AP Computer Science
-- **C++** - College Programming Foundations I
+## How this README is written
 
-Years later, I decided to revamp and showcase these projects in a way that honors the learning journey while demonstrating modern full-stack development skills. This platform doesn't just preserve old code - it transforms them into an interactive, visually stunning experience that anyone can explore.
+The first version's README described a three-engine failover router that the
+code did not contain, called a keyword-scoring language detector "AI-powered",
+and advertised 100+ languages while nineteen versions were hard-coded. So this
+file follows one rule: **every claim names the file that implements it, or the
+test that checks it.** Anything not built is marked `PLANNED`.
 
-## ✨ What Makes This Special
+## What runs where
 
-### 🎯 A Living Portfolio
-Instead of letting educational projects collect dust in old folders, I've created a **unified execution environment** where anyone can:
-- Run my original high school and college projects
-- See 27 Python challenges, 17 Java projects, and 3 C++ applications
-- Upload and execute their own code in **100+ programming languages**
-- Experience everything through a cyberpunk Matrix-themed interface
+| Program | Where it runs | Input | Implemented in |
+|---|---|---|---|
+| Python collective (27 challenges) | your browser, Pyodide 314 (CPython 3.14) | live | `src/live/python.worker.js` |
+| C++ collective (2 tools) | your browser, WebAssembly | live | `src/live/wasi.worker.js`, `public/wasm/` |
+| Pasted or uploaded Python | your browser | live | same as above |
+| Java collective, other uploads | self-hosted engines | batch | `supabase/functions/`, `backend/` |
 
-### 🚀 Modern Tech Stack
-This isn't just a simple code runner - it's a demonstration of:
-- **Vite** - Lightning-fast build tooling
-- **CodeMirror 6** - Advanced code editing with syntax highlighting
-- **Supabase Edge Functions** - Serverless code execution
-- **Multi-API Smart Routing** - Automatic fallback between Piston API, Judge0, and Glot.io
-- **Advanced Language Detection** - AI-powered detection for 100+ languages
-- **Canvas Animations** - Custom Matrix rain effect with dynamic keywords
+**Live** means `input()` and `cin >>` block until you press Enter. Ctrl+C
+raises `KeyboardInterrupt`, so the 2018 stopwatch's own handler runs. The story
+game's narration is paced one character at a time, as written. The turtle clock
+draws in a window that CLOSE dismisses, returning to the menu.
 
-### 🎨 Interactive Experience
-- **Matrix Rain Background** - Falling code with horizontal scrolling keywords
-- **Hexagon Output Terminal** - Futuristic animated display
-- **Spark Effects** - Visual feedback on code execution
-- **Terminal Power States** - Turn the interface on/off
-- **Responsive Design** - Works seamlessly on mobile and desktop
+**Batch** means the program gets all of its input up front, because it runs on
+a server. Queue each line in the box under the terminal, then press EXECUTE.
+Batch needs the engines in `backend/` — see `backend/README.md`. Without them,
+the Java tab says so.
 
-## 🛠️ Technical Features
-
-### Code Execution Engine
-- **Edge Function Primary** - Supabase serverless functions for fast execution
-- **Fallback System** - Automatic retry with Piston API if edge function fails
-- **Batch Input Model** - Intelligent stdin handling for interactive programs
-- **Multi-API Support** - 100+ languages through distributed execution providers
-
-### Language Support
-**Popular Languages:** Python, JavaScript, TypeScript, Java, C, C++, C#, Go, Rust, Ruby, PHP, Swift, Kotlin, Scala, R, Perl, Lua, Bash, Haskell, Elixir, Clojure, F#, Dart, Julia, Nim, Crystal, OCaml, Pascal, Fortran, COBOL
-
-**Esoteric Languages:** Brainfuck, LOLCODE, Rockstar, Befunge-93, Cow, Emojicode, Vyxal
-
-### Smart Language Detection
-The platform automatically detects your code's language using:
-1. File extension analysis
-2. Shebang line detection
-3. Syntax pattern matching
-4. Keyword frequency analysis
-5. Confidence scoring system
-
-### Educational Projects Included
-
-#### Python Projects (27 Challenges)
-From basic I/O to complex algorithms including password validators, temperature converters, story games, quadratic solvers, and prime number checkers.
-
-#### Java Projects (17 Programs)
-Real-world applications like weight converters, Connect Four game, GPS distance calculator, tuition calculator, and SSN validator.
-
-#### C++ Projects (3 Applications)
-Advanced programs including a bike race calculator, e-commerce shop simulator, and scientific calculator with multiple modes.
-
-## 🚀 Getting Started
-
-### Prerequisites
-- Node.js 18+
-- npm or yarn
-
-### Installation
+## Run it
 
 ```bash
-# Clone the repository
-git clone https://github.com/yourusername/coding-terminal-collective.git
-
-# Navigate to the project
-cd coding-terminal-collective
-
-# Install dependencies
 npm install
-
-# Start the development server
-npm run dev
-
-# Build for production
-npm run build
+npm run dev        # http://localhost:5173, cross-origin isolated
 ```
 
-### Environment Setup
+`npm install` is followed by `npm run setup:assets` automatically on `dev` and
+`build`: it copies Pyodide into `public/pyodide/` and downloads the three
+wheels ANALYZE needs into `public/wheels/`, checking each against a pinned
+SHA-256 (`scripts/copy-pyodide.mjs`, `scripts/fetch-wheels.mjs`).
 
-The project uses Supabase for code execution. Create a `.env` file:
+### Deploy to Vercel
 
-```env
-VITE_SUPABASE_URL=your_supabase_url
-VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
-```
-
-## 🎮 How to Use
-
-### Running Educational Projects
-1. Select a tab (Python, Java, or C++)
-2. Click **EXECUTE** to see the project menu
-3. Enter a challenge number
-4. Follow the prompts to provide inputs
-5. Watch your results appear in the hexagon terminal
-
-### Running Custom Code
-1. Switch to **"Upload Your Code"** tab
-2. Click **Upload File** or paste code directly
-3. The system auto-detects your language
-4. Click **EXECUTE** to run
-5. Provide inputs in the terminal as needed
-
-## 🏗️ Project Structure
+Import the repository. `vercel.json` sets the build, the output folder, and the
+two headers live mode depends on:
 
 ```
-coding-terminal-collective/
-├── src/
-│   ├── main.js           # Main application logic & event handlers
-│   ├── matrix.js         # Matrix rain animation engine
-│   ├── languageDetector.js  # Multi-language detection system
-│   ├── codeData.js       # Educational project source code
-│   └── style.css         # Matrix-themed styling
-├── supabase/
-│   └── functions/
-│       └── code-executor/    # Edge function for code execution
-├── index.html            # Main HTML structure
-└── package.json          # Dependencies & scripts
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
 ```
 
-## 🎨 Design Philosophy
+Without them the browser withholds `SharedArrayBuffer`, input cannot block,
+and the page says so instead of failing quietly. For batch languages, set
+`VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (see `.env.example`).
 
-The Matrix theme wasn't chosen randomly - it represents:
-- **Code as Reality** - In The Matrix, code defines everything. Here, code execution is the core reality.
-- **Green Terminal Aesthetic** - A nostalgic nod to classic computing and hacker culture
-- **Cyberpunk Learning** - Making computer science education visually engaging
-- **Technical Elegance** - Proving that educational projects can be both functional and beautiful
+## Tests
 
-## 🔧 Technical Challenges Solved
+```bash
+npm test           # strict type-check + 61 unit tests
+make e2e           # build, serve, and drive the site in headless Chromium (10 checks)
+```
 
-### 1. Multi-Language Execution
-Built a smart routing system that attempts edge function execution first, then falls back to Piston API, ensuring high availability.
+| What is checked | File |
+|---|---|
+| The WebAssembly C++ is byte-identical to a native build on both tools, and exits cleanly on end of input | `tests/unit/wasi.test.js` |
+| The site embeds the canonical coursework exactly, not a rewrite | `tests/unit/codedata.test.js` |
+| Router failover, circuit breaker, timeouts, request validation, CORS, rate limit | `tests/unit/router.test.ts` |
+| Stdin channel encoding, end of input, interrupt semantics, interruptible sleep | `tests/unit/channel.test.js` |
+| Turtle stand-in geometry, text, timers and mainloop | `tests/unit/turtle.test.js` |
+| Ruff catches the D2 pattern; the repaired collective is clean | `tests/unit/analysis.test.js` |
+| Language list check and runtime installer logic | `tests/unit/scripts.test.js` |
+| Live input, Ctrl+C, pacing, turtle, C++ in a worker, ANALYZE without network | `tests/e2e/live.e2e.mjs` |
 
-### 2. Interactive Input Handling
-Developed a batch input collection system that works with remote execution APIs that don't support real-time stdin.
+## ANALYZE
 
-### 3. Language Detection Accuracy
-Created a multi-strategy detection algorithm achieving 90%+ accuracy across 100+ languages using syntax patterns, file extensions, and keyword analysis.
+Deterministic feedback only (`src/analysis/`): Ruff 0.17 on Python with rules
+E4 E7 E9 F B, and Lizard 1.26.1 cyclomatic complexity for Python, Java, C, C++
+and JavaScript. Both run in a worker, with no request beyond this site's own
+files. Every line of the report is a rule code or a count. ADR-008 records why
+model-based tools were rejected.
 
-### 4. Performance Optimization
-Implemented CodeMirror 6 with lazy loading, canvas-based animations with requestAnimationFrame, and optimized re-renders.
+## Batch execution
 
-### 5. Responsive Matrix Effects
-Built a canvas-based animation system that scales efficiently across devices while maintaining 60fps performance.
+`supabase/functions/code-executor/` is a Hono app with a zod-validated request
+schema. It routes to self-hosted Piston first and Judge0 second, each behind
+its own circuit breaker (cockatiel): three transport failures open an engine's
+circuit for 30 seconds. A program that fails is an answer, not an engine
+failure, and never trips a breaker. Output is capped at 256 KB.
 
-## 🌟 Future Enhancements
+`GET /code-executor/runtimes` returns what the engines can run right now. The
+site's Language Info panel reads it, and `npm run check-languages` fails when
+`src/data/languages.json` claims a language the engines do not have.
 
-- [ ] Code collaboration features
-- [ ] Project sharing via unique URLs
-- [ ] Execution history and saved sessions
-- [ ] AI-powered code suggestions
-- [ ] More educational project categories
-- [ ] Execution time and memory tracking
-- [ ] Custom theme support
-- [ ] Code snippet library
+No request ever goes to emkc.org. That public Piston endpoint has required a
+token since 15 February 2026, and depending on it is what took the first
+version offline.
 
-## 📊 Stats
+## Layout
 
-- **100+** Programming languages supported
-- **47** Educational projects included
-- **3** Years of coursework represented
-- **3** API providers for execution
-- **6** Custom canvas animations
-- **1000+** Lines of carefully crafted code
+```
+src/live/           tier 1: stdin channel, Python worker, WASI worker, turtle stand-in
+src/analysis/       ANALYZE worker and report formatting
+src/terminal.js     xterm.js with a small line editor (echo, Backspace, Enter, ^C, ^D)
+src/codeData.js     GENERATED from collectives/ — do not edit
+src/data/           the language list the site claims
+public/wasm/        the compiled C++ collective and its BUILDINFO.json
+supabase/functions/ tier 2: edge function and the shared router
+backend/            docker compose for Piston, Judge0, Caddy, Uptime Kuma
+scripts/            asset setup, code generation, sync, wasm build, language check
+docs/adr/           eight architecture decision records
+```
 
-## 🤝 Contributing
+## Not built
 
-This is a personal portfolio project, but feedback and suggestions are welcome! Feel free to:
-- Open issues for bugs
-- Suggest new features
-- Share your own educational coding projects
-- Fork and adapt for your own portfolio
+- `PLANNED` Tier 3: an interactive terminal on the server for languages that
+  cannot run in a browser (ADR-002, ADR-004). Python and C++ no longer need it.
+- `PLANNED` Live Java in the browser (TeaVM). Java is batch-only today.
+- `PLANNED` clang-tidy, cppcheck and PMD as backend analyzers.
+- `PLANNED` Repository import by URL with secret scanning (Gitleaks CLI).
+- The turtle stand-in ignores keyboard and mouse events and does not draw the
+  turtle's shape. Nothing in the coursework uses either.
 
-## 📝 License
+## Licenses
 
-This project is open source and available under the MIT License.
-
-## 🔗 Connect
-
-Created by **Maximiliano Garcia**
-
-- Portfolio: [maxgarcia642.github.io](https://maxgarcia642.github.io/)
-- LinkedIn: [Maximiliano Garcia](https://www.linkedin.com/in/maximiliano-garcia642/)
-
-## 🙏 Acknowledgments
-
-- My computer science teachers who assigned these original projects
-- The Matrix movie for the aesthetic inspiration
-- CodeMirror team for the excellent editor
-- Piston API for free code execution
-- Supabase for serverless infrastructure
-
----
-
-**Built with 💚 and lots of nostalgia**
-
-*"The Matrix is everywhere. It is all around us. Even now, in this very code."*
+MIT — see `LICENSE`. Pyodide (MPL-2.0) is served unmodified. Judge0 (GPL-3.0)
+runs as a separate service and is never vendored (ADR-003). The analysis
+wheels are MIT, BSD-2-Clause and MPL-2.0.
