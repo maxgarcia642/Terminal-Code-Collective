@@ -2,8 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { compare } from "../../scripts/check-languages.mjs";
 import { compareVersions, parseRuntimes, plan } from "../../scripts/install-runtimes.mjs";
-
-const ROOT = new URL("../../", import.meta.url).pathname;
+import { ROOT } from "./_env.js";
 
 describe("check-languages", () => {
   const runtimes = [

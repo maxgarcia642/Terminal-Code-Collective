@@ -2,9 +2,9 @@
 
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
+import { ROOT, PYTHON } from "./_env.js";
 
-const ROOT = new URL("../../", import.meta.url).pathname;
-const hasPython = spawnSync("python3", ["--version"]).status === 0;
+const hasPython = PYTHON !== null;
 
 function runPython(body) {
   const script = `
@@ -24,7 +24,7 @@ turtle = importlib.util.module_from_spec(spec); sys.modules["turtle"] = turtle; 
 ${body}
 print(json.dumps(sent))
 `;
-  const r = spawnSync("python3", ["-I", "-c", script], { encoding: "utf8" });
+  const r = spawnSync(PYTHON, ["-I", "-c", script], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(r.stderr);
   return JSON.parse(r.stdout.trim().split("\n").pop());
 }

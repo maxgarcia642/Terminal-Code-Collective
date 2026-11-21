@@ -5,8 +5,8 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { readFileSync } from "node:fs";
 import { initSync, Workspace, PositionEncoding } from "@astral-sh/ruff-wasm-web";
+import { ROOT } from "./_env.js";
 
-const ROOT = new URL("../../", import.meta.url).pathname;
 const RULES = ["E4", "E7", "E9", "F", "B"]; // keep in step with analysis.worker.js
 let ws;
 

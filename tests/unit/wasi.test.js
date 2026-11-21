@@ -5,14 +5,12 @@
 // serving rewritten programs.
 
 import { describe, it, expect, beforeAll } from "vitest";
-import { readFileSync, existsSync, mkdtempSync } from "node:fs";
-import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWasi } from "../../src/live/wasi.js";
+import { ROOT, nativeCxx, runNative as runExe } from "./_env.js";
 
-const ROOT = new URL("../../", import.meta.url).pathname;
 const WASM = join(ROOT, "public/wasm/cpp_collective.wasm");
 const SRC = join(ROOT, "collectives/garcia_cpp_collective.cpp");
 const BUILDINFO = JSON.parse(readFileSync(join(ROOT, "public/wasm/BUILDINFO.json"), "utf8"));
@@ -38,13 +36,19 @@ function runWasm(lines) {
   return { code, out };
 }
 
-const hasGxx = spawnSync("g++", ["--version"]).status === 0;
+// g++ or clang++ where there is one, MSVC on a Windows machine with only that.
+const cxx = nativeCxx();
+const hasGxx = cxx !== null;
+let nativeExe = null;
+
+// Compile once, outside the per-test clock: MSVC's environment script alone
+// takes several seconds.
+beforeAll(() => {
+  if (cxx) nativeExe = cxx.build(SRC);
+}, 180_000);
 
 function runNative(stdin) {
-  const dir = mkdtempSync(join(tmpdir(), "tcc-native-"));
-  const bin = join(dir, "collective");
-  execFileSync("g++", ["-std=c++17", "-O2", "-o", bin, SRC]);
-  return execFileSync(bin, { input: stdin }).toString();
+  return runExe(nativeExe, stdin);
 }
 
 describe("C++ collective compiled to WebAssembly", () => {

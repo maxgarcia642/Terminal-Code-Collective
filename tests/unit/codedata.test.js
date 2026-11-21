@@ -6,8 +6,8 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { pythonCode, javaCode, cppCode, collectiveManifest } from "../../src/codeData.js";
+import { ROOT } from "./_env.js";
 
-const ROOT = new URL("../../", import.meta.url).pathname;
 const read = (f) => readFileSync(`${ROOT}collectives/${f}`, "utf8");
 const sha = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
