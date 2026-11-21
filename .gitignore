@@ -8,3 +8,5 @@ public/pyodide/
 public/wheels/
 .preview.log
 .preview.pid
+__pycache__/
+*.pyc

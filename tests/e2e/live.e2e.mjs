@@ -72,6 +72,13 @@ async function fresh(browser) {
   return page;
 }
 
+/** Put a program in the "Upload Your Code" tab the way a visitor does: as a file. */
+async function setCustomCode(page, code, filename = "main.js") {
+  await page.setInputFiles("#file-input", { name: filename, mimeType: "text/plain", buffer: Buffer.from(code, "utf8") });
+  await page.waitForFunction((name) => document.getElementById("current-filename").textContent === name, filename);
+  await page.waitForFunction((head) => document.querySelector("#custom-editor .cm-content").textContent.includes(head), code.trim().split("\n")[0].slice(0, 20));
+}
+
 const browser = await chromium.launch();
 console.log(`\nE2E against ${BASE}\n`);
 
@@ -212,11 +219,68 @@ await check("Custom tab: pasted Python runs live", async () => {
   await page.close();
 });
 
-await check("Java tab without a backend says so instead of failing silently", async () => {
+await check("Java tab without the local runner says how to get live input, instead of failing silently", async () => {
   const page = await fresh(browser);
   await page.click('[data-tab="java"]');
   await page.click("#execute-btn");
-  await waitFor(page, "no backend is configured", { timeout: 5000 });
+  await waitFor(page, "needs the local runner", { timeout: 5000 });
+  await waitFor(page, "npm run local", { timeout: 5000 });
+  await page.close();
+});
+
+await check("JavaScript: prompt() blocks until you type, in the page", async () => {
+  const page = await fresh(browser);
+  await page.click('[data-tab="custom"]');
+  await setCustomCode(page, 'const name = prompt("name: ");\nconsole.log("hello " + name);\n');
+  await page.click("#execute-btn");
+  const at = await waitFor(page, "name: ");
+  await page.waitForFunction(() => window.__tcc.status().startsWith("Waiting for your input"));
+  await typeLine(page, "Ada");
+  await waitFor(page, "hello Ada", { from: at });
+  await waitFor(page, "[process exited with code 0]", { from: at });
+  await page.close();
+});
+
+await check("JavaScript: Node's readline works unchanged (question, then line events until Ctrl+D)", async () => {
+  const page = await fresh(browser);
+  await page.click('[data-tab="custom"]');
+  await setCustomCode(
+    page,
+    [
+      'const readline = require("readline");',
+      "const rl = readline.createInterface({ input: process.stdin, output: process.stdout });",
+      "let total = 0;",
+      'rl.question("first number: ", (first) => {',
+      "  total = Number(first);",
+      '  rl.on("line", (line) => { total += Number(line); console.log("running total " + total); });',
+      '  rl.on("close", () => console.log("final " + total));',
+      "});",
+      "",
+    ].join("\n"),
+  );
+  await page.click("#execute-btn");
+  const at = await waitFor(page, "first number: ");
+  await typeLine(page, "5");
+  await typeLine(page, "7");
+  await waitFor(page, "running total 12", { from: at });
+  await page.waitForFunction(() => window.__tcc.status().startsWith("Waiting for your input"));
+  await page.click("#output-display");
+  await page.keyboard.press("Control+d");
+  await waitFor(page, "final 12", { from: at });
+  await waitFor(page, "[process exited with code 0]", { from: at });
+  await page.close();
+});
+
+await check("Brainfuck: the , command reads what you type", async () => {
+  const page = await fresh(browser);
+  await page.click('[data-tab="custom"]');
+  // Reads characters up to the newline and prints each one back, twice.
+  await setCustomCode(page, ",----------[++++++++++..,----------]", "echo.bf");
+  await page.click("#execute-btn");
+  await page.waitForFunction(() => window.__tcc.status().startsWith("Waiting for your input"));
+  const at = (await text(page)).length;
+  await typeLine(page, "ab");
+  await waitFor(page, "aabb", { from: at - 1 });
   await page.close();
 });
 

@@ -17,6 +17,7 @@
     "prebuild": "npm run setup:assets && npm run generate",
     "build": "vite build",
     "preview": "vite preview --port 4173 --strictPort",
+    "preview:alt": "vite preview --port 4176 --strictPort",
     "generate": "node scripts/generate-codedata.mjs",
     "sync": "node scripts/sync.mjs",
     "check-sync": "node scripts/check-sync.mjs",
@@ -24,6 +25,9 @@
     "build:wasm": "bash scripts/build-cpp-wasm.sh",
     "test": "tsc -p tsconfig.json && vitest run",
     "test:e2e": "node tests/e2e/live.e2e.mjs",
+    "test:matrix": "node tests/e2e/matrix.e2e.mjs",
+    "runner": "node runner/server.mjs",
+    "local": "npm run build && node runner/server.mjs",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
@@ -44,6 +48,7 @@
     "@types/node": "^26.6.6",
     "cockatiel": "^4.0.0",
     "hono": "^4.13.19",
+    "playwright": "^1.59.1",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
     "vitest": "^5.1.0",

@@ -1,0 +1,309 @@
+/**
+ * sessions.mjs — one running program per session, with its input left open.
+ *
+ * A session writes the submitted source to its own temporary folder, compiles
+ * it when the language needs that, and starts it with pipes on stdin, stdout
+ * and stderr. Output is kept as numbered events that the page reads by long
+ * poll; input arrives a line at a time, whenever the viewer types it.
+ *
+ * This is not a sandbox. The program runs with the rights of whoever started
+ * the runner, exactly as if they had run it from their own terminal. What this
+ * file does limit is damage by accident: output size, idle time, total time,
+ * how many programs run at once, and which environment variables a program
+ * inherits (none of the ones that usually hold credentials).
+ */
+
+import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import { createHash, randomBytes } from "node:crypto";
+import { normalizeLanguage } from "./languages.mjs";
+
+export const DEFAULT_LIMITS = {
+  maxSessions: 4,
+  maxSourceBytes: 1_000_000,
+  maxOutputBytes: 4_000_000,
+  maxStdinBytes: 64 * 1024,
+  compileMs: 120_000,
+  idleMs: 15 * 60_000,
+  wallMs: 60 * 60_000,
+  lingerMs: 60_000,
+  pollMs: 25_000,
+};
+
+// Everything else in the runner's environment is withheld from the program:
+// tokens and keys live in variables with other names.
+const ENV_KEEP = new Set(
+  [
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
+    "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+    "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "JAVA_HOME", "RUSTUP_HOME", "CARGO_HOME",
+    "LANG", "LC_ALL", "LC_CTYPE", "TZ", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "USERNAME", "USER",
+    "LOGNAME", "SHELL", "TERM", "USERDOMAIN", "COMPUTERNAME",
+  ],
+);
+
+export function childEnvironment(source = process.env, extra = {}) {
+  const env = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (ENV_KEEP.has(key.toUpperCase())) env[key] = value;
+  }
+  return { ...env, ...extra };
+}
+
+function killTree(child) {
+  if (!child || child.exitCode !== null || !child.pid) return;
+  if (process.platform === "win32") {
+    spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).on("error", () => {});
+  } else {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
+  }
+}
+
+export class SessionError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export class Sessions {
+  constructor(toolchains, limits = {}) {
+    this.toolchains = toolchains;
+    this.limits = { ...DEFAULT_LIMITS, ...limits };
+    this.sessions = new Map();
+  }
+
+  get live() {
+    return [...this.sessions.values()].filter((s) => s.stage !== "exited").length;
+  }
+
+  get(id) {
+    const session = this.sessions.get(id);
+    if (!session) throw new SessionError(404, "That program is not running here.");
+    return session;
+  }
+
+  async start({ language, code }) {
+    const id = normalizeLanguage(language);
+    const hit = this.toolchains.get(id);
+    if (!hit) {
+      throw new SessionError(422, `No ${language || "such"} toolchain was found on this computer.`);
+    }
+    if (typeof code !== "string" || code.length === 0) throw new SessionError(422, "There is no source to run.");
+    const bytes = Buffer.from(code, "utf8");
+    if (bytes.length > this.limits.maxSourceBytes) throw new SessionError(413, "That source file is larger than the runner accepts.");
+    if (this.live >= this.limits.maxSessions) {
+      throw new SessionError(429, `${this.limits.maxSessions} programs are already running. Stop one first.`);
+    }
+
+    const plan = hit.language.plan(hit.tool, code);
+    const dir = await mkdtemp(join(tmpdir(), "tcc-run-"));
+    const session = {
+      id: randomBytes(12).toString("hex"),
+      language: id,
+      label: hit.language.label,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      dir,
+      stage: "starting",
+      child: null,
+      events: [],
+      nextSeq: 0,
+      outputBytes: 0,
+      exitCode: null,
+      waiters: new Set(),
+      pendingInput: [],
+      inputEnded: false,
+      timers: {},
+      startedAt: Date.now(),
+    };
+    this.sessions.set(session.id, session);
+
+    try {
+      // The bytes on disk are the bytes that were submitted.
+      await writeFile(join(dir, plan.file), bytes);
+      if (plan.script) await writeFile(join(dir, plan.script.name), plan.script.text);
+    } catch (err) {
+      this.finish(session, 1, `could not prepare the program: ${err.message}`);
+      return this.summary(session);
+    }
+
+    session.timers.wall = setTimeout(() => this.stop(session, `stopped after ${Math.round(this.limits.wallMs / 60000)} minutes`), this.limits.wallMs);
+    const env = childEnvironment(process.env, plan.env);
+    if (plan.compile) this.compile(session, plan, env);
+    else this.run(session, plan, env);
+    return this.summary(session);
+  }
+
+  summary(session) {
+    return { id: session.id, language: session.language, label: session.label, sha256: session.sha256 };
+  }
+
+  compile(session, plan, env) {
+    session.stage = "compiling";
+    this.emit(session, "info", `[compiling ${plan.file}]\n`);
+    const child = this.spawn(session, plan.compile, env);
+    if (!child) return;
+    session.child = child;
+    let log = "";
+    const take = (chunk) => {
+      log += chunk.toString("utf8");
+      if (log.length > 200_000) log = log.slice(0, 200_000);
+    };
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
+    child.stdin.end();
+    const timer = setTimeout(() => {
+      log += "\n[the compiler was stopped: it ran too long]";
+      killTree(child);
+    }, this.limits.compileMs);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      session.child = null;
+      if (session.stage === "exited") return;
+      if (code !== 0) {
+        this.emit(session, "err", log.trim() ? log.replace(/\r\n/g, "\n") : "the compiler failed without a message\n");
+        return this.finish(session, code ?? 1, "compile failed");
+      }
+      this.run(session, plan, env);
+    });
+  }
+
+  run(session, plan, env) {
+    session.stage = "running";
+    const command = plan.run.local ? join(session.dir, plan.run.command) : plan.run.command;
+    const child = this.spawn(session, { command, args: plan.run.args, stdin: plan.run.stdin }, env);
+    if (!child) return;
+    session.child = child;
+    const decoders = { out: new StringDecoder("utf8"), err: new StringDecoder("utf8") };
+    const take = (type) => (chunk) => {
+      session.outputBytes += chunk.length;
+      const text = decoders[type].write(chunk);
+      if (text) this.emit(session, type, text);
+      if (session.outputBytes > this.limits.maxOutputBytes) {
+        this.stop(session, `stopped: more than ${Math.round(this.limits.maxOutputBytes / 1e6)} MB of output`);
+      }
+    };
+    child.stdout.on("data", take("out"));
+    child.stderr.on("data", take("err"));
+    child.stdin.on("error", () => {});
+    for (const data of session.pendingInput.splice(0)) child.stdin.write(data);
+    if (session.inputEnded) child.stdin.end();
+    this.touch(session);
+    child.on("close", (code, signal) => {
+      if (session.stage === "exited") return;
+      this.finish(session, code ?? (signal ? 130 : 1));
+    });
+  }
+
+  spawn(session, { command, args, stdin = "pipe" }, env) {
+    let child;
+    try {
+      child = spawn(command, args, {
+        cwd: session.dir,
+        env,
+        windowsHide: true,
+        stdio: [stdin, "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+    } catch (err) {
+      this.finish(session, 127, `could not start ${command}: ${err.message}`);
+      return null;
+    }
+    child.on("error", (err) => this.finish(session, 127, `could not start ${command}: ${err.message}`));
+    return child;
+  }
+
+  emit(session, type, text) {
+    session.events.push({ seq: session.nextSeq++, type, text });
+    this.wake(session);
+  }
+
+  wake(session) {
+    for (const resolve of session.waiters) resolve();
+    session.waiters.clear();
+  }
+
+  touch(session) {
+    clearTimeout(session.timers.idle);
+    session.timers.idle = setTimeout(() => this.stop(session, `stopped after ${Math.round(this.limits.idleMs / 60000)} minutes with no input`), this.limits.idleMs);
+  }
+
+  stop(session, reason) {
+    if (session.stage === "exited") return;
+    session.stopReason = reason;
+    killTree(session.child);
+    // A program that never started has no child to report its own exit.
+    if (!session.child) this.finish(session, 130, reason);
+  }
+
+  finish(session, code, note) {
+    if (session.stage === "exited") return;
+    session.stage = "exited";
+    session.exitCode = session.stopReason ? 130 : code;
+    clearTimeout(session.timers.idle);
+    clearTimeout(session.timers.wall);
+    const why = session.stopReason ?? note;
+    session.events.push({ seq: session.nextSeq++, type: "exit", code: session.exitCode, ...(why ? { text: why } : {}) });
+    this.wake(session);
+    rm(session.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => {});
+    session.timers.purge = setTimeout(() => this.sessions.delete(session.id), this.limits.lingerMs);
+    session.timers.purge.unref?.();
+  }
+
+  /** Events from `from` on. Waits up to pollMs when there are none yet. */
+  async read(id, from = 0) {
+    const session = this.get(id);
+    const pending = () => session.events.filter((e) => e.seq >= from);
+    if (!pending().length && session.stage !== "exited") {
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          session.waiters.delete(done);
+          resolve();
+        }, this.limits.pollMs);
+        const done = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        session.waiters.add(done);
+      });
+    }
+    const events = pending();
+    return { events, next: events.length ? events[events.length - 1].seq + 1 : from, done: session.stage === "exited" && events.some((e) => e.type === "exit") };
+  }
+
+  write(id, data) {
+    const session = this.get(id);
+    if (session.stage === "exited") throw new SessionError(409, "That program has already finished.");
+    if (typeof data !== "string") throw new SessionError(422, "Input must be text.");
+    if (Buffer.byteLength(data, "utf8") > this.limits.maxStdinBytes) throw new SessionError(413, "That line is too long.");
+    if (session.inputEnded) throw new SessionError(409, "End of input was already sent.");
+    this.touch(session);
+    if (session.stage === "running" && session.child) session.child.stdin.write(data);
+    else session.pendingInput.push(data);
+  }
+
+  end(id) {
+    const session = this.get(id);
+    if (session.stage === "exited" || session.inputEnded) return;
+    session.inputEnded = true;
+    if (session.stage === "running" && session.child) session.child.stdin.end();
+  }
+
+  kill(id) {
+    this.stop(this.get(id), "stopped");
+  }
+
+  shutdown() {
+    for (const session of this.sessions.values()) {
+      this.stop(session, "the runner is closing");
+      clearTimeout(session.timers.purge);
+    }
+  }
+}

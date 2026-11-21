@@ -19,6 +19,7 @@ export const LANGUAGES = {
   LUA: 'lua',
   BASH: 'bash',
   HASKELL: 'haskell',
+  BRAINFUCK: 'brainfuck',
 };
 
 const LANGUAGE_VERSIONS = {
@@ -81,7 +82,12 @@ export function detectLanguage(code, filename = '') {
   const extensionMap = {
     'py': LANGUAGES.PYTHON,
     'js': LANGUAGES.JAVASCRIPT,
+    'mjs': LANGUAGES.JAVASCRIPT,
+    'cjs': LANGUAGES.JAVASCRIPT,
     'ts': LANGUAGES.TYPESCRIPT,
+    'mts': LANGUAGES.TYPESCRIPT,
+    'bf': LANGUAGES.BRAINFUCK,
+    'b': LANGUAGES.BRAINFUCK,
     'java': LANGUAGES.JAVA,
     'cpp': LANGUAGES.CPP,
     'cc': LANGUAGES.CPP,
@@ -109,25 +115,38 @@ export function detectLanguage(code, filename = '') {
     }
   }
 
-  if (code.includes('def ') || (code.includes('import ') && code.includes(':')) || code.includes('print(')) {
-    return createLanguageResult(LANGUAGES.PYTHON, 85, 'pattern');
+  // Order matters. The first version tested for Python first, and Python's
+  // `print(` also matches Java's System.out.print( — so pasted Java was run as
+  // Python. The most distinctive languages are now tested first.
+  const has = (...needles) => needles.some((n) => code.includes(n));
+
+  if (code.length >= 3 && /^[+\-<>\[\].,\s]+$/.test(code) && /[\[\].,]/.test(code)) {
+    return createLanguageResult(LANGUAGES.BRAINFUCK, 95, 'pattern');
   }
-  if (code.includes('public class ') || code.includes('public static void main')) {
+  if (has('public static void main', 'System.out.print', 'import java.')) {
     return createLanguageResult(LANGUAGES.JAVA, 90, 'pattern');
   }
-  if (code.includes('#include') || code.includes('std::') || code.includes('cout') || code.includes('cin')) {
-    return createLanguageResult(LANGUAGES.CPP, 90, 'pattern');
-  }
-  if (code.includes('function ') || code.includes('const ') || code.includes('let ') || code.includes('=>')) {
-    return createLanguageResult(LANGUAGES.JAVASCRIPT, 80, 'pattern');
-  }
-  if (code.includes('package main') || code.includes('func main()')) {
-    return createLanguageResult(LANGUAGES.GO, 95, 'pattern');
-  }
-  if (code.includes('fn main()') || code.includes('use std::')) {
+  if (has('fn main()', 'use std::', 'println!(')) {
     return createLanguageResult(LANGUAGES.RUST, 95, 'pattern');
   }
-
+  if (has('package main', 'func main()')) {
+    return createLanguageResult(LANGUAGES.GO, 95, 'pattern');
+  }
+  if (has('#include')) {
+    const cxx = has('iostream', 'std::', 'cout', 'cin', 'using namespace', 'class ', 'template<', 'template <', '<vector>', '<string>');
+    return createLanguageResult(cxx ? LANGUAGES.CPP : LANGUAGES.C, 90, 'pattern');
+  }
+  if (has('std::', 'cout <<', 'cin >>')) {
+    return createLanguageResult(LANGUAGES.CPP, 85, 'pattern');
+  }
+  const scriptLike = has('console.log', 'require(', '=>', 'function ', 'const ', 'let ', 'prompt(');
+  if (scriptLike && !/^\s*(def |from \w+ import |import \w+\s*$)/m.test(code)) {
+    const typed = /\binterface\s+\w+\s*\{|:\s*(string|number|boolean|void|any)\b|\bas\s+(string|number|const)\b/.test(code);
+    return createLanguageResult(typed ? LANGUAGES.TYPESCRIPT : LANGUAGES.JAVASCRIPT, typed ? 85 : 80, 'pattern');
+  }
+  if (has('def ', 'print(', 'input(') || (has('import ') && has(':'))) {
+    return createLanguageResult(LANGUAGES.PYTHON, 85, 'pattern');
+  }
   return createLanguageResult(LANGUAGES.PYTHON, 50, 'default');
 }
 
@@ -153,6 +172,7 @@ export function getLanguageDisplayName(language) {
     [LANGUAGES.LUA]: 'Lua',
     [LANGUAGES.BASH]: 'Bash',
     [LANGUAGES.HASKELL]: 'Haskell',
+    [LANGUAGES.BRAINFUCK]: 'Brainfuck',
   };
   return displayNames[key] || key;
 }

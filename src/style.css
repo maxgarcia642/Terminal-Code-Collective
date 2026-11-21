@@ -1478,3 +1478,26 @@ body {
     padding: 30px 28px;
   }
 }
+
+/* The Keystone mark: this terminal is one of Keystone's free programs. */
+.keystone-mark {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px 0;
+  padding: 2px 8px 2px 4px;
+  border: 1px solid rgba(106, 176, 64, 0.55);
+  border-radius: 4px;
+  color: #a9d18e;
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-decoration: none;
+  text-transform: uppercase;
+  vertical-align: middle;
+  background: rgba(26, 27, 35, 0.6);
+}
+.keystone-mark img { display: block; height: 25px; width: auto; }
+.keystone-mark:hover,
+.keystone-mark:focus-visible { border-color: #7ec950; color: #d4f0c0; outline: none; box-shadow: 0 0 8px rgba(126, 201, 80, 0.5); }
+@media (max-width: 640px) { .keystone-mark span { display: none; } }

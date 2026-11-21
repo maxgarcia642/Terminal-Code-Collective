@@ -105,10 +105,54 @@ export class LiveSession {
     return done;
   }
 
+  // ---------------------------------------------- javascript and brainfuck
+  runScript(language, code, filename, label) {
+    this.begin();
+    const worker = new Worker(new URL("./js.worker.js", import.meta.url), { type: "module" });
+    this.worker = worker;
+    this.onStatus(`Live · ${label} in your browser`);
+    const done = this.attach(worker, { disposable: true });
+    worker.postMessage({ type: "run", channel: this.channel, language, code, filename });
+    return done;
+  }
+
+  // -------------------------------------------------- the local runner
+  /**
+   * A real process on this computer, started by runner/server.mjs. It reads its
+   * input whenever it likes, so there is no "waiting" signal: each line goes to
+   * the process the moment Enter is pressed.
+   */
+  async runRemote(runner, language, code, label) {
+    this.begin();
+    const remote = { runner, id: null };
+    this.remote = remote;
+    this.onStatus(`Live · ${label} on this computer — type when the program asks`);
+    let exit = 1;
+    try {
+      const started = await runner.start(language, code);
+      remote.id = started.id;
+      for (const line of this.queue.splice(0)) await runner.stdin(remote.id, line);
+      if (remote.stopRequested) await runner.kill(remote.id);
+      for await (const event of runner.events(remote.id)) {
+        if (event.type === "out") this.terminal.write(event.text);
+        else if (event.type === "err") this.terminal.write(RED(event.text));
+        else if (event.type === "info") this.terminal.write(DIM(event.text));
+        else if (event.type === "exit") {
+          exit = event.code;
+          if (event.text) this.terminal.write(DIM(`\r\n[${event.text}]`));
+        }
+      }
+    } catch (err) {
+      this.terminal.write(RED(`\r\n${err.message}\r\n`));
+    }
+    this.remote = null;
+    return this.end(exit);
+  }
+
   // ------------------------------------------------------------- lifecycle
   begin() {
     if (this.running) throw new Error("A program is already running.");
-    resetChannel(this.channel);
+    if (this.channel) resetChannel(this.channel);
     this.queue = [];
     this.waiting = false;
     this.running = true;
@@ -189,6 +233,11 @@ export class LiveSession {
   sendLine(text) {
     if (!this.running) return;
     const line = text + "\n";
+    if (this.remote) {
+      if (this.remote.id) this.remote.runner.stdin(this.remote.id, line).catch((err) => this.terminal.write(RED(`\r\n${err.message}\r\n`)));
+      else this.queue.push(line); // typed while the program was still compiling
+      return;
+    }
     if (this.waiting) {
       this.waiting = false;
       writeLine(this.channel, line);
@@ -200,6 +249,10 @@ export class LiveSession {
 
   sendEOF() {
     if (!this.running) return;
+    if (this.remote) {
+      if (this.remote.id) this.remote.runner.eof(this.remote.id).catch(() => {});
+      return;
+    }
     if (this.waiting) {
       this.waiting = false;
       writeEOF(this.channel);
@@ -213,6 +266,12 @@ export class LiveSession {
   /** Ctrl+C / STOP. Python gets a KeyboardInterrupt; WebAssembly is halted. */
   interrupt() {
     if (!this.running) return;
+    if (this.remote) {
+      this.terminal.write("\r\n^C  Stopping…\r\n");
+      if (this.remote.id) this.remote.runner.kill(this.remote.id).catch(() => {});
+      else this.remote.stopRequested = true;
+      return;
+    }
     const isPython = this.python && this.worker === this.python.worker;
     if (!isPython) {
       this.terminal.write("\r\n^C  Stopped.\r\n");

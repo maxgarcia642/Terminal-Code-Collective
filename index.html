@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Coding Terminal Collective</title>
   <meta name="description" content="A Matrix-themed browser terminal that runs Maximiliano Garcia's Python, Java and C++ coursework live, with real keyboard input and no AI in the loop.">
+  <link rel="icon" type="image/png" href="/keystone-logo.png">
   <link rel="stylesheet" href="/src/style.css">
 </head>
 <body>
@@ -15,13 +16,20 @@
     <div class="info-popup-content">
       <button class="close-popup" id="close-popup">X</button>
       <h2>How code runs here</h2>
-      <h3>Live, in your browser</h3>
-      <p>The program runs on your own machine and waits for you to type, the way a real terminal does. Nothing is sent to a server.</p>
+      <p>Every program runs as it was written and waits for you to type, the way a real terminal does. Press <strong>EXECUTE</strong>, then answer each question when the program asks it. There is no list of answers to prepare first, and nothing in your code is replaced.</p>
+      <h3>In this page</h3>
+      <p>These run inside your browser. Nothing is sent to a server.</p>
       <ul id="live-language-list"></ul>
-      <h3>Batch, on the self-hosted backend</h3>
-      <p class="note">Batch programs get all of their input up front: queue each line in the box under the terminal, then press EXECUTE. This needs the backend in <code>backend/</code> to be running.</p>
-      <p id="batch-status" class="note">Checking the backend…</p>
-      <ul id="batch-language-list"></ul>
+      <h3>On this computer, through the local runner</h3>
+      <p>Compiled languages cannot run inside a web page, so the runner starts the compiler or interpreter you already have and connects it to this terminal.</p>
+      <p id="runner-status" class="note"></p>
+      <ul id="runner-language-list"></ul>
+      <div id="batch-section" hidden>
+        <h3>Hosted engine</h3>
+        <p class="note">This deployment also has a hosted engine. It cannot wait for typing: queue each input line in the box under the terminal, then press EXECUTE.</p>
+        <p id="batch-status" class="note">Checking the engine…</p>
+        <ul id="batch-language-list"></ul>
+      </div>
       <h3>Keys</h3>
       <ul>
         <li><strong>Enter</strong> sends the line you typed</li>
@@ -51,7 +59,7 @@
           </div>
           <div class="output-footer">
             <span class="output-status" id="output-status">Standby</span>
-            <span class="supported-langs" id="supported-langs">Live: Python · C++ &nbsp;|&nbsp; Batch: self-hosted backend</span>
+            <span class="supported-langs" id="supported-langs">In this page: Python · JavaScript · C++ coursework · Brainfuck</span>
           </div>
         </div>
       </div>
@@ -64,6 +72,10 @@
       <div class="triangle-terminal" id="triangle-terminal">
         <div class="terminal-header">
           <div class="terminal-title">
+            <a class="keystone-mark" href="https://github.com/maxgarcia642/Keystone" target="_blank" rel="noopener noreferrer" title="Terminal Matrix is a free Keystone program">
+              <img src="/keystone-logo.png" alt="Keystone" width="20" height="25">
+              <span>A Keystone program</span>
+            </a>
             <span class="title-bracket">&#9664;</span>
             CODING TERMINAL COLLECTIVE
             <span class="title-bracket">&#9654;</span>

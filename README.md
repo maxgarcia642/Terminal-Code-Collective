@@ -3,7 +3,8 @@
 A Matrix-themed browser terminal that runs Maximiliano Garcia's Python, Java
 and C++ coursework, and code you paste or upload. Python and the C++ collective
 run **live in your browser**: the program waits for you to type, Ctrl+C
-interrupts it, and nothing is sent to a server. No generative AI is used
+interrupts it, and nothing is sent to a server. Java, C, C++, Rust and
+TypeScript run the same way through a small runner on your own computer. No generative AI is used
 anywhere on the site.
 
 - First version (2026, generated with Bolt), preserved:
@@ -21,23 +22,56 @@ test that checks it.** Anything not built is marked `PLANNED`.
 
 ## What runs where
 
-| Program | Where it runs | Input | Implemented in |
+Every program runs as it was written and takes its input the normal way for its
+language: you press EXECUTE and type when the program asks. Nothing is queued
+up front and nothing in the source is replaced.
+
+| Program | Where it runs | Reads input with | Implemented in |
 |---|---|---|---|
-| Python collective (27 challenges) | your browser, Pyodide 314 (CPython 3.14) | live | `src/live/python.worker.js` |
-| C++ collective (2 tools) | your browser, WebAssembly | live | `src/live/wasi.worker.js`, `public/wasm/` |
-| Pasted or uploaded Python | your browser | live | same as above |
-| Java collective, other uploads | self-hosted engines | batch | `supabase/functions/`, `backend/` |
+| Python collective (27 challenges), pasted or uploaded Python | this page, Pyodide 314 (CPython 3.14) | `input()` | `src/live/python.worker.js` |
+| JavaScript | this page, the browser's own engine in a worker | `prompt()`, Node's `readline`, `process.stdin` | `src/live/js.worker.js` |
+| C++ collective (2 tools) | this page, WebAssembly | `cin` | `src/live/wasi.worker.js`, `public/wasm/` |
+| Brainfuck | this page | `,` | `src/live/js.worker.js` |
+| Java collective (17 projects), and your own Java, C, C++, Rust, TypeScript | your computer, through the local runner | `Scanner`, `scanf`, `cin`, `read_line`, `readline` | `runner/`, `src/live/runner.js` |
 
-**Live** means `input()` and `cin >>` block until you press Enter. Ctrl+C
-raises `KeyboardInterrupt`, so the 2018 stopwatch's own handler runs. The story
-game's narration is paced one character at a time, as written. The turtle clock
-draws in a window that CLOSE dismisses, returning to the menu.
+**In this page** means the program runs inside the browser and nothing is sent
+anywhere. `input()`, `prompt()` and `cin >>` block until you press Enter. Ctrl+C
+raises `KeyboardInterrupt` in Python, so the 2018 stopwatch's own handler runs.
+The story game's narration is paced one character at a time, as written. The
+turtle clock draws in a window that CLOSE dismisses, returning to the menu.
 
-**Batch** means the program gets all of its input up front, because it runs on
-a server. Queue each line in the box under the terminal, then press EXECUTE.
-Batch needs the engines in `backend/` — see `backend/README.md`. Without them,
-the Java tab says so.
+**Through the local runner** means a real compiler or interpreter on your own
+machine, connected to the same terminal. A browser cannot compile Java or C, so
+those languages need it:
 
+```bash
+npm install
+npm run local      # builds the site, then serves it with the runner on http://127.0.0.1:8787
+```
+
+The runner lists what it found at start-up and the Language Info panel shows the
+same list. On the hosted site, where there is no runner, the Java tab says so
+and gives these two commands instead of failing.
+
+What the runner adds to a program, and why (the source itself is compiled or
+interpreted byte for byte, `runner/sessions.mjs`):
+
+- C and C++ are linked with `runner/unbuffer.c`, one extra file that turns off
+  stdio buffering. Without it a program attached to a pipe holds its prompts
+  back until 4 KB have piled up.
+- MSVC is passed `/D_USE_MATH_DEFINES`, so `M_PI` exists as it does with GCC.
+- On Windows, Node programs are started with `--require runner/node-stdin.cjs`,
+  so a script ends when it is finished instead of waiting for Ctrl+D.
+
+**The runner is not a sandbox.** A program it starts has your user rights, as it
+would from your own terminal. What it guards is the door: it listens on
+127.0.0.1 only and refuses every request that does not come from the page it
+served, carrying the token generated for that launch (`runner/server.mjs`,
+checked by `tests/unit/runner.test.js`).
+
+A hosted engine (`supabase/functions/`, `backend/`) is still in the repository
+for anyone who deploys the site with their own Piston or Judge0. It cannot wait
+for typing, so it is off unless configured, and the page only mentions it then.
 ## Run it
 
 ```bash
@@ -67,21 +101,27 @@ and the page says so instead of failing quietly. For batch languages, set
 ## Tests
 
 ```bash
-npm test           # strict type-check + 61 unit tests
-make e2e           # build, serve, and drive the site in headless Chromium (10 checks)
+npm test                 # strict type-check + 87 unit tests
+npm run test:e2e         # 13 checks in headless Chromium against a preview (needs Playwright)
+npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
 
 | What is checked | File |
 |---|---|
-| The WebAssembly C++ is byte-identical to a native build on both tools, and exits cleanly on end of input | `tests/unit/wasi.test.js` |
+| Every one of the 46 coursework programs, answered a line at a time in the page: Python 1–27 and C++ 1–2 in the browser, Java 1–17 through the runner. Where native CPython prints the same thing twice, the page must print all of it, in order | `tests/e2e/matrix.e2e.mjs`, `tests/coursework/scripts.mjs` |
+| One freshly written program per language (Python, JavaScript, Java, C, C++, Rust, TypeScript) prints a prompt, waits, and reads the typed line | `tests/e2e/matrix.e2e.mjs`, `tests/unit/runner.test.js` |
+| Who may reach the runner: token, loopback Host, same-origin, JSON only, size limits, no cross-origin headers, no path traversal, no inherited secrets | `tests/unit/runner.test.js` |
+| The WebAssembly C++ matches a native build on both tools (g++, clang++ or MSVC), and exits cleanly on end of input | `tests/unit/wasi.test.js` |
 | The site embeds the canonical coursework exactly, not a rewrite | `tests/unit/codedata.test.js` |
-| Router failover, circuit breaker, timeouts, request validation, CORS, rate limit | `tests/unit/router.test.ts` |
+| Router failover, circuit breaker, timeouts, request validation, CORS, rate limit (hosted engine) | `tests/unit/router.test.ts` |
 | Stdin channel encoding, end of input, interrupt semantics, interruptible sleep | `tests/unit/channel.test.js` |
 | Turtle stand-in geometry, text, timers and mainloop | `tests/unit/turtle.test.js` |
 | Ruff catches the D2 pattern; the repaired collective is clean | `tests/unit/analysis.test.js` |
-| Language list check and runtime installer logic | `tests/unit/scripts.test.js` |
-| Live input, Ctrl+C, pacing, turtle, C++ in a worker, ANALYZE without network | `tests/e2e/live.e2e.mjs` |
+| Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, Brainfuck, ANALYZE without network | `tests/e2e/live.e2e.mjs` |
 
+Measured on Windows 11 with Python 3.12, JDK 21, MSVC 2022, Rust 1.98 and
+Node 24 (21 November 2026): 87 of 87, 13 of 13, and 53 of 53. A toolchain that
+is not installed is reported as SKIP by the matrix, never as a pass.
 ## ANALYZE
 
 Deterministic feedback only (`src/analysis/`): Ruff 0.17 on Python with rules
@@ -125,7 +165,12 @@ docs/adr/           eight architecture decision records
 
 - `PLANNED` Tier 3: an interactive terminal on the server for languages that
   cannot run in a browser (ADR-002, ADR-004). Python and C++ no longer need it.
-- `PLANNED` Live Java in the browser (TeaVM). Java is batch-only today.
+- `PLANNED` Java inside the browser page (TeaVM). Today Java runs live through the
+  local runner, and is unavailable on the hosted site.
+- PowerShell is left out on purpose: run through pipes, `Read-Host` does not print
+  its prompt, and printing a prompt and then waiting is the point.
+- `PLANNED` Go, Ruby and other toolchains for the runner. Each needs an entry in
+  `runner/languages.mjs` and a typed-input test; none is listed until it has both.
 - `PLANNED` clang-tidy, cppcheck and PMD as backend analyzers.
 - `PLANNED` Repository import by URL with secret scanning (Gitleaks CLI).
 - The turtle stand-in ignores keyboard and mouse events and does not draw the

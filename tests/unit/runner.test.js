@@ -1,0 +1,319 @@
+// The local runner: who may reach it, and that every language it lists really
+// runs a program that stops and waits for typed input.
+//
+// Each language test waits for the program's prompt to arrive BEFORE it sends
+// the answer. A runner that needed its input up front, or a toolchain that
+// held the prompt back in a buffer, fails here.
+
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import http from "node:http";
+import { createRunner } from "../../runner/server.mjs";
+import { childEnvironment } from "../../runner/sessions.mjs";
+import { LANGUAGES, detectAll } from "../../runner/languages.mjs";
+import siteLanguages from "../../src/data/languages.json";
+
+const toolchains = detectAll();
+let runner;
+let base;
+let port;
+
+beforeAll(async () => {
+  process.env.TCC_TEST_SECRET = "must-not-reach-the-program";
+  runner = createRunner({ port: 0, toolchains, limits: { maxSessions: 3, pollMs: 2000 } });
+  port = await runner.listen();
+  base = `http://127.0.0.1:${port}`;
+});
+
+afterAll(async () => {
+  await runner.close();
+});
+
+/** A raw request, so the test controls Host and the other guarded headers. */
+function raw({ method = "GET", path = "/exec/languages", headers = {}, body }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+const auth = () => ({ "x-tcc-token": runner.token });
+const json = () => ({ ...auth(), "content-type": "application/json" });
+
+async function post(path, payload) {
+  const r = await raw({ method: "POST", path, headers: json(), body: JSON.stringify(payload) });
+  return { status: r.status, body: JSON.parse(r.text) };
+}
+
+/**
+ * Run a program, typing each `send` only once its `waitFor` has appeared in
+ * the output that followed the previous answer.
+ */
+async function converse(language, code, steps, { timeoutMs = 120_000, endInput = false } = {}) {
+  const started = await post("/exec/run", { language, code });
+  if (started.status !== 200) throw new Error(`${language}: ${JSON.stringify(started.body)}`);
+  const id = started.body.id;
+  let output = "";
+  let cursor = 0;
+  let from = 0;
+  let exit = null;
+  const pending = [...steps];
+  const deadline = Date.now() + timeoutMs;
+  while (exit === null) {
+    if (Date.now() > deadline) {
+      await post(`/exec/run/${id}/kill`, {});
+      throw new Error(`${language}: timed out. Output so far:\n${output}`);
+    }
+    const r = await raw({ path: `/exec/run/${id}/events?from=${from}`, headers: auth() });
+    const batch = JSON.parse(r.text);
+    from = batch.next;
+    for (const event of batch.events) {
+      if (event.type === "out" || event.type === "err") output += event.text;
+      if (event.type === "exit") exit = event.code;
+    }
+    while (pending.length && output.indexOf(pending[0].waitFor, cursor) !== -1) {
+      const step = pending.shift();
+      cursor = output.indexOf(step.waitFor, cursor) + step.waitFor.length;
+      await post(`/exec/run/${id}/stdin`, { data: step.send });
+      if (!pending.length && endInput) await post(`/exec/run/${id}/eof`, {});
+    }
+  }
+  return { output: output.replace(/\r\n/g, "\n"), exit, unanswered: pending.length };
+}
+
+// ------------------------------------------------------------------ access
+
+describe("who may reach the runner", () => {
+  it("answers the page it served: loopback host and this launch's token", async () => {
+    const r = await raw({ headers: auth() });
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.text).languages.length).toBe(LANGUAGES.length);
+  });
+
+  it("refuses a request without the token, or with the wrong one", async () => {
+    expect((await raw({})).status).toBe(401);
+    expect((await raw({ headers: { "x-tcc-token": "0".repeat(48) } })).status).toBe(401);
+  });
+
+  it("refuses any other Host, which is what a DNS-rebinding page would send", async () => {
+    const r = await raw({ headers: { ...auth(), host: `attacker.example:${port}` } });
+    expect(r.status).toBe(403);
+  });
+
+  it("refuses another site's Origin and Sec-Fetch-Site even with a valid token", async () => {
+    expect((await raw({ headers: { ...auth(), origin: "https://attacker.example" } })).status).toBe(403);
+    expect((await raw({ headers: { ...auth(), "sec-fetch-site": "cross-site" } })).status).toBe(403);
+    expect((await raw({ headers: { ...auth(), origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" } })).status).toBe(200);
+  });
+
+  it("refuses a form-style POST, the kind a page can send across sites without asking", async () => {
+    const r = await raw({ method: "POST", path: "/exec/run", headers: { ...auth(), "content-type": "text/plain" }, body: '{"language":"python","code":"print(1)"}' });
+    expect(r.status).toBe(415);
+  });
+
+  it("never sends a cross-origin permission header, so a preflight from another site fails", async () => {
+    const preflight = await raw({ method: "OPTIONS", path: "/exec/run", headers: { origin: "https://attacker.example", "access-control-request-method": "POST" } });
+    expect(preflight.status).toBeGreaterThanOrEqual(400);
+    for (const r of [preflight, await raw({ headers: auth() }), await raw({ path: "/" })]) {
+      expect(Object.keys(r.headers).filter((h) => h.startsWith("access-control-"))).toEqual([]);
+    }
+  });
+
+  it("refuses a body over 1 MB and a body that is not a JSON object", async () => {
+    const big = await raw({ method: "POST", path: "/exec/run", headers: json(), body: JSON.stringify({ language: "python", code: "#".repeat(1_100_000) }) });
+    expect(big.status).toBe(413);
+    const bad = await raw({ method: "POST", path: "/exec/run", headers: json(), body: "[1,2,3]" });
+    expect(bad.status).toBe(400);
+  });
+
+  it("hands the page, and the token inside it, to the loopback address only", async () => {
+    const other = await raw({ path: "/", headers: { host: "attacker.example" } });
+    expect(other.status).toBe(403);
+    expect(other.text).not.toContain(runner.token);
+  });
+
+  it("serves nothing outside the build folder", async () => {
+    for (const path of ["/..%2f..%2fpackage.json", "/%2e%2e/%2e%2e/package.json", "/../runner/server.mjs"]) {
+      const r = await raw({ path });
+      expect(r.status).toBe(404);
+      expect(r.text).not.toContain("terminal-code-collective");
+    }
+  });
+
+  it("keeps the runner's other environment variables away from the program", () => {
+    const env = childEnvironment({ PATH: "/bin", Path: "C:\\Windows", GH_TOKEN: "x", AWS_SECRET_ACCESS_KEY: "y", TCC_TEST_SECRET: "z", HOME: "/home/a" }, { PYTHONUNBUFFERED: "1" });
+    expect(env).toEqual({ PATH: "/bin", Path: "C:\\Windows", HOME: "/home/a", PYTHONUNBUFFERED: "1" });
+  });
+});
+
+// --------------------------------------------------------------- languages
+
+const HELLO = {
+  python: 'name = input("name: ")\nprint("hello " + name)\n',
+  javascript: [
+    'const readline = require("readline");',
+    "const rl = readline.createInterface({ input: process.stdin, output: process.stdout });",
+    'rl.question("name: ", (name) => { console.log("hello " + name); rl.close(); });',
+    "",
+  ].join("\n"),
+  typescript: [
+    'import * as readline from "node:readline";',
+    "const rl = readline.createInterface({ input: process.stdin, output: process.stdout });",
+    'const greet = (name: string): string => "hello " + name;',
+    'rl.question("name: ", (name: string): void => { console.log(greet(name)); rl.close(); });',
+    "",
+  ].join("\n"),
+  java: [
+    "import java.util.Scanner;",
+    "public class Hello {",
+    "  public static void main(String[] args) {",
+    "    Scanner in = new Scanner(System.in);",
+    '    System.out.print("name: ");',
+    '    System.out.println("hello " + in.nextLine());',
+    "  }",
+    "}",
+    "",
+  ].join("\n"),
+  c: [
+    "#include <stdio.h>",
+    "int main(void) {",
+    "  char name[64];",
+    '  printf("name: ");',
+    '  if (scanf("%63s", name) != 1) return 1;',
+    '  printf("hello %s\\n", name);',
+    "  return 0;",
+    "}",
+    "",
+  ].join("\n"),
+  cpp: [
+    "#include <iostream>",
+    "#include <string>",
+    "int main() {",
+    "  std::string name;",
+    '  std::cout << "name: ";',
+    "  std::getline(std::cin, name);",
+    '  std::cout << "hello " << name << std::endl;',
+    "}",
+    "",
+  ].join("\n"),
+  rust: [
+    "use std::io::{self, Write};",
+    "fn main() {",
+    '    print!("name: ");',
+    "    io::stdout().flush().unwrap();",
+    "    let mut name = String::new();",
+    "    io::stdin().read_line(&mut name).unwrap();",
+    '    println!("hello {}", name.trim());',
+    "}",
+    "",
+  ].join("\n"),
+};
+
+describe("every language the runner lists", () => {
+  it("has a typed-input program in this test", () => {
+    expect(Object.keys(HELLO).sort()).toEqual(LANGUAGES.map((l) => l.id).sort());
+  });
+
+  it("covers every language the site says the runner provides", () => {
+    for (const claimed of siteLanguages.runner) expect(LANGUAGES.map((l) => l.id)).toContain(claimed.language);
+  });
+
+  for (const language of LANGUAGES) {
+    const installed = toolchains.has(language.id);
+    it.skipIf(!installed)(
+      `${language.label}: prints its prompt, waits, then reads the typed line (${language.input})`,
+      async () => {
+        const result = await converse(language.id, HELLO[language.id], [{ waitFor: "name", send: "Ada\n" }]);
+        expect(result.unanswered, result.output).toBe(0);
+        expect(result.output).toContain("hello Ada");
+        expect(result.exit, result.output).toBe(0);
+      },
+      180_000,
+    );
+  }
+
+  it("reports a language with no toolchain as unavailable instead of trying", async () => {
+    const r = await post("/exec/run", { language: "cobol", code: "x" });
+    expect(r.status).toBe(422);
+  });
+});
+
+// ----------------------------------------------------------------- limits
+
+const python = toolchains.has("python");
+
+describe.skipIf(!python)("a running program", () => {
+  it("gets end-of-input when the viewer presses Ctrl+D", async () => {
+    const r = await converse("python", 'import sys\nprint("ready")\nprint(len(sys.stdin.read()))\n', [{ waitFor: "ready", send: "abc\n" }], { endInput: true });
+    expect(r.output).toContain("ready\n4");
+    expect(r.exit).toBe(0);
+  });
+
+  it("is stopped by STOP and says so with exit code 130", async () => {
+    const started = await post("/exec/run", { language: "python", code: 'input("waiting: ")\n' });
+    await post(`/exec/run/${started.body.id}/kill`, {});
+    let exit = null;
+    let from = 0;
+    while (exit === null) {
+      const batch = JSON.parse((await raw({ path: `/exec/run/${started.body.id}/events?from=${from}`, headers: auth() })).text);
+      from = batch.next;
+      exit = batch.events.find((e) => e.type === "exit")?.code ?? null;
+    }
+    expect(exit).toBe(130);
+  });
+
+  it("does not inherit the runner's secrets", async () => {
+    const r = await converse("python", 'import os\nprint("secret=" + str(os.environ.get("TCC_TEST_SECRET")))\n', []);
+    expect(r.output).toContain("secret=None");
+  });
+
+  it("shows a compile or syntax error as the language reports it", async () => {
+    const r = await converse("python", "def broken(:\n", []);
+    expect(r.exit).not.toBe(0);
+    expect(r.output).toContain("SyntaxError");
+  });
+
+  it("allows only so many at once, and frees the slot when one ends", async () => {
+    const ids = [];
+    for (let i = 0; i < 3; i++) ids.push((await post("/exec/run", { language: "python", code: 'input("hold: ")\n' })).body.id);
+    const fourth = await post("/exec/run", { language: "python", code: "print(1)\n" });
+    expect(fourth.status).toBe(429);
+    for (const id of ids) await post(`/exec/run/${id}/kill`, {});
+    await expect.poll(() => runner.sessions.live, { timeout: 15_000 }).toBe(0);
+    expect((await post("/exec/run", { language: "python", code: "print(1)\n" })).status).toBe(200);
+    await expect.poll(() => runner.sessions.live, { timeout: 15_000 }).toBe(0);
+  }, 40_000);
+});
+
+describe.skipIf(!python)("runaway output", () => {
+  it("is cut off at the cap instead of filling memory", async () => {
+    const small = createRunner({ port: 0, toolchains, limits: { maxOutputBytes: 50_000, pollMs: 2000 } });
+    const smallPort = await small.listen();
+    try {
+      const headers = { "x-tcc-token": small.token, "content-type": "application/json" };
+      const start = await fetch(`http://127.0.0.1:${smallPort}/exec/run`, { method: "POST", headers, body: JSON.stringify({ language: "python", code: 'while True:\n    print("x" * 1000)\n' }) });
+      const { id } = await start.json();
+      let exit = null;
+      let from = 0;
+      let reason = "";
+      while (exit === null) {
+        const batch = await (await fetch(`http://127.0.0.1:${smallPort}/exec/run/${id}/events?from=${from}`, { headers })).json();
+        from = batch.next;
+        const done = batch.events.find((e) => e.type === "exit");
+        if (done) {
+          exit = done.code;
+          reason = done.text ?? "";
+        }
+      }
+      expect(exit).toBe(130);
+      expect(reason).toContain("output");
+    } finally {
+      await small.close();
+    }
+  }, 40_000);
+});

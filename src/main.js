@@ -11,6 +11,7 @@ import { detectLanguage, getLanguageDisplayName } from "./languageDetector.js";
 import { createTerminal, CYAN, DIM, RED, YELLOW } from "./terminal.js";
 import { createTurtleWindow } from "./turtle-canvas.js";
 import { LiveSession } from "./live/session.js";
+import { connectRunner } from "./live/runner.js";
 import { runBatch, batchConfigured, fetchRuntimes } from "./batch.js";
 import { analyze, formatReport } from "./analysis/analyze.js";
 import languages from "./data/languages.json";
@@ -18,17 +19,24 @@ import languages from "./data/languages.json";
 // The C++ collective is compiled ahead of time; see scripts/build-cpp-wasm.sh.
 const CPP_WASM_URL = "/wasm/cpp_collective.wasm";
 
+// How each program runs:
+//   live-python  Pyodide in this page            live-wasm  precompiled WebAssembly
+//   live-script  JavaScript / Brainfuck worker   runner     a real toolchain on this computer
 const TABS = {
   python: { label: "Python collective", filename: "garcia_python_collective.py", language: "python", run: "live-python" },
-  java: { label: "Java collective", filename: "Main.java", language: "java", run: "batch" },
+  java: { label: "Java collective", filename: "Main.java", language: "java", run: "runner" },
   cpp: { label: "C++ collective", filename: "garcia_cpp_collective.cpp", language: "cpp", run: "live-wasm" },
   custom: { label: "your code", filename: null, language: null, run: "detect" },
 };
+
+/** Languages this page runs by itself, with no runner and no server. */
+const IN_BROWSER = { python: "live-python", javascript: "live-script", brainfuck: "live-script" };
 
 let editors = {};
 let terminal;
 let session;
 let turtle;
+let runner = null; // the local runner, when this page was served by it
 let batchQueue = [];
 let batchRunning = false;
 
@@ -114,16 +122,27 @@ function updateInputPlaceholder() {
   if (session.running) {
     input.placeholder = "Type here or in the terminal, then press Enter";
   } else if (batchQueue.length) {
-    input.placeholder = `${batchQueue.length} line(s) queued for the next batch run — add more or press EXECUTE`;
+    input.placeholder = `${batchQueue.length} line(s) queued for the hosted engine — add more or press EXECUTE`;
   } else {
-    input.placeholder = "Live programs: type in the terminal. Batch programs: queue input lines here.";
+    input.placeholder = "Press EXECUTE, then type when the program asks";
   }
+}
+
+/** Where a language runs right now: in the page, on the runner, on a hosted engine, or nowhere. */
+function runModeFor(language) {
+  if (IN_BROWSER[language]) return IN_BROWSER[language];
+  if (runner?.find(language)) return "runner";
+  if (batchConfigured) return "batch";
+  return "unavailable";
 }
 
 function currentSource() {
   const tab = activeTab();
   const code = editors[tab].state.doc.toString();
-  if (tab !== "custom") return { tab, code, ...TABS[tab] };
+  if (tab !== "custom") {
+    const entry = TABS[tab];
+    return { tab, code, ...entry, run: entry.run === "runner" ? runModeFor(entry.language) : entry.run };
+  }
   const filename = $("current-filename")?.textContent || "";
   const detected = detectLanguage(code, filename === "No file selected" ? "" : filename);
   return {
@@ -133,7 +152,7 @@ function currentSource() {
     filename: filename === "No file selected" ? `main.${detected.key}` : filename,
     language: detected.key,
     detected,
-    run: detected.key === "python" ? "live-python" : "batch",
+    run: runModeFor(detected.key),
   };
 }
 
@@ -153,7 +172,7 @@ async function executeCode() {
   showHexagonMonitor();
   terminal.focus();
 
-  if (src.run === "live-python" || src.run === "live-wasm") {
+  if (src.run === "live-python" || src.run === "live-wasm" || src.run === "live-script") {
     if (!session.available) {
       terminal.write(
         YELLOW(
@@ -161,7 +180,7 @@ async function executeCode() {
             "so input cannot block. Serve with the headers in vercel.json (or use npm run dev).\r\n",
         ),
       );
-      if (src.run === "live-python" && batchConfigured) return runOnBackend(src);
+      if (runner?.find(src.language)) return runOnThisComputer(src);
       return;
     }
     setExecuteLabel(true);
@@ -169,29 +188,44 @@ async function executeCode() {
     banner(`LIVE · ${src.label} — type when the program asks; Ctrl+C stops it`);
     createSparkBurst($("output-display"));
     if (src.run === "live-python") await session.runPython(src.code, src.filename);
-    else await session.runWasi(CPP_WASM_URL, "C++ 17");
+    else if (src.run === "live-wasm") await session.runWasi(CPP_WASM_URL, "C++ 17");
+    else await session.runScript(src.language, src.code, src.filename, src.label);
     setExecuteLabel(false);
     updateInputPlaceholder();
     return;
   }
 
-  await runOnBackend(src);
+  if (src.run === "runner") return runOnThisComputer(src);
+  if (src.run === "batch") return runOnBackend(src);
+
+  banner(`${src.label} needs the local runner`);
+  terminal.write(
+    YELLOW(
+      `${src.label} cannot run inside a browser page, so it runs on your own computer with the\r\n` +
+        "compiler or interpreter you already have. Get the code, then in its folder:\r\n\r\n" +
+        "    npm install\r\n    npm run local\r\n\r\n" +
+        "and open the address it prints. You then type into this terminal as usual.\r\n" +
+        "(Python, JavaScript and the C++ collective need nothing: they run right here.)\r\n",
+    ),
+  );
+  setStatus("Needs the local runner");
+}
+
+/** A real process on this computer, through the local runner. Input is typed live. */
+async function runOnThisComputer(src) {
+  const tool = runner.find(src.language);
+  setExecuteLabel(true);
+  updateInputPlaceholder();
+  banner(`LIVE · ${src.label} on this computer (${tool.version}) — type when the program asks; Ctrl+C stops it`);
+  createSparkBurst($("output-display"));
+  await session.runRemote(runner, tool.id, src.code, src.label);
+  setExecuteLabel(false);
+  updateInputPlaceholder();
 }
 
 async function runOnBackend(src) {
   const language = src.language === "cpp" ? "c++" : src.language;
-  banner(`BATCH · ${src.label} on the self-hosted backend`);
-  if (!batchConfigured) {
-    terminal.write(
-      YELLOW(
-        "This program runs in batch mode, and no backend is configured for this build.\r\n" +
-          "Self-host the engines in backend/ and set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.\r\n" +
-          "(Python and the C++ collective need no backend — they run live in the browser.)\r\n",
-      ),
-    );
-    setStatus("Backend not configured");
-    return;
-  }
+  banner(`HOSTED ENGINE · ${src.label} — this path takes its input up front`);
 
   const stdin = batchQueue.length ? batchQueue.join("\n") + "\n" : "";
   terminal.write(DIM(`stdin: ${batchQueue.length} line(s)${batchQueue.length ? " — " + batchQueue.join(" | ") : ""}\r\n\r\n`));
@@ -230,9 +264,15 @@ function handleInputBox() {
     return;
   }
   if (value === "") return;
-  batchQueue.push(value);
   showHexagonMonitor();
-  terminal.write(DIM(`[queued for batch stdin] ${value}\r\n`));
+  // Only a hosted engine needs its input before the program starts. Everything
+  // else is typed while the program runs, so there is nothing to queue.
+  if (currentSource().run !== "batch") {
+    terminal.write(DIM("(nothing is running — press EXECUTE, then type when the program asks)\r\n"));
+    return;
+  }
+  batchQueue.push(value);
+  terminal.write(DIM(`[queued for the hosted engine] ${value}\r\n`));
   updateInputPlaceholder();
 }
 
@@ -311,7 +351,9 @@ function showDetected(detected, withMethod) {
   if (!langDisplay) return;
   const displayName = getLanguageDisplayName(detected.key);
   const cls = detected.confidence >= 90 ? "high" : detected.confidence >= 70 ? "medium" : "low";
-  const mode = detected.key === "python" ? "live" : "batch";
+  const mode = { "live-python": "live, in this page", "live-script": "live, in this page", runner: "live, on this computer", batch: "hosted engine", unavailable: "needs the local runner" }[
+    runModeFor(detected.key)
+  ];
   const how = withMethod ? ` via ${detected.method}` : "";
   langDisplay.innerHTML = `<span class="lang-badge ${cls}">${displayName}</span> <span class="confidence">(${detected.confidence}%${how} · ${mode})</span>`;
 }
@@ -346,24 +388,49 @@ function addCodeInteractivity() {
 
 // ------------------------------------------------------- language popup
 
-async function fillLanguagePopup() {
-  $("live-language-list").innerHTML = languages.live
-    .map((l) => `<li><strong>${l.label}</strong> — ${l.how}</li>`)
-    .join("");
-  const status = $("batch-status");
-  const list = $("batch-language-list");
-  if (!batchConfigured) {
-    status.textContent = "No backend is configured for this build, so batch languages are unavailable.";
-    list.innerHTML = "";
+function describeRunner() {
+  const status = $("runner-status");
+  const list = $("runner-language-list");
+  if (!runner) {
+    status.innerHTML =
+      "This page was not opened through the local runner, so these languages are off. " +
+      "Get the code and run <code>npm install</code>, then <code>npm run local</code>: it opens this same terminal with them switched on.";
+    list.innerHTML = languages.runner.map((l) => `<li><strong>${l.label}</strong> — reads ${l.input}</li>`).join("");
     return;
   }
+  const found = runner.languages.filter((l) => l.available);
+  const missing = runner.languages.filter((l) => !l.available).map((l) => l.label);
+  status.textContent = `The local runner is connected. Found on this computer: ${found.length} of ${runner.languages.length}.`;
+  list.innerHTML =
+    found.map((l) => `<li><strong>${l.label}</strong> — ${l.version}; reads ${l.input}</li>`).join("") +
+    (missing.length ? `<li>Not installed here: ${missing.join(", ")}</li>` : "");
+}
+
+function updateSupportedLine() {
+  const here = languages.live.map((l) => l.short).join(" · ");
+  const local = runner ? runner.languages.filter((l) => l.available).map((l) => l.label.split(" ")[0]) : [];
+  $("supported-langs").textContent = local.length ? `In this page: ${here}  |  On this computer: ${[...new Set(local)].join(" · ")}` : `In this page: ${here}`;
+}
+
+async function fillLanguagePopup() {
+  $("live-language-list").innerHTML = languages.live
+    .map((l) => `<li><strong>${l.label}</strong> — ${l.how}; reads ${l.input}</li>`)
+    .join("");
+  describeRunner();
+  const section = $("batch-section");
+  const status = $("batch-status");
+  const list = $("batch-language-list");
+  // A hosted engine is an optional extra for whoever deploys this site. With
+  // none configured the page does not mention it at all.
+  section.hidden = !batchConfigured;
+  if (!batchConfigured) return;
   try {
     const runtimes = await fetchRuntimes();
     const names = [...new Set(runtimes.languages.map((r) => r.language))].sort();
     status.textContent = `${names.length} languages reported by the engines right now (${runtimes.providers.join(", ")}):`;
     list.innerHTML = `<li>${names.join(", ")}</li>`;
   } catch (err) {
-    status.textContent = `The backend did not answer (${err.message}). Batch languages are unavailable until it does.`;
+    status.textContent = `The hosted engine did not answer (${err.message}).`;
     list.innerHTML = "";
   }
 }
@@ -385,7 +452,7 @@ function initializeApp() {
 
   const cppSha = collectiveManifest.find((m) => m.export === "cppCode")?.sha256 ?? "";
   terminal.write(CYAN("CODING TERMINAL COLLECTIVE\r\n"));
-  terminal.write(DIM(`Python and the C++ collective run live in your browser. Press EXECUTE to start.\r\n`));
+  terminal.write(DIM(`Python, JavaScript and the C++ collective run live in your browser. Press EXECUTE to start.\r\n`));
   terminal.write(DIM(`Embedded sources: python ${collectiveManifest[0]?.sha256 ?? "?"} · java ${collectiveManifest[1]?.sha256 ?? "?"} · cpp ${cppSha}\r\n`));
   if (!session.available) {
     terminal.write(YELLOW("Live input is unavailable: this page is not cross-origin isolated.\r\n"));
@@ -396,7 +463,7 @@ function initializeApp() {
   editors.cpp = createEditor($("cpp-editor"), cppCode, "cpp", true);
   editors.custom = createEditor(
     $("custom-editor"),
-    '# Write or upload your code here.\n# Python runs live in your browser; other languages run on the batch backend.\n\nname = input("What is your name? ")\nprint(f"Hello, {name}!")\n',
+    '# Write or upload your code here, in the language you wrote it in.\n# It runs as written and waits for you to type, like a real terminal.\n\nname = input("What is your name? ")\nprint(f"Hello, {name}!")\n',
     "python",
     false,
   );
@@ -464,11 +531,30 @@ function initializeApp() {
 
   updateInputPlaceholder();
   handleCodeChange();
+  updateSupportedLine();
   setTimeout(addCodeInteractivity, 500);
+
+  // The local runner answers only when it served this page. Until it does (and
+  // on the hosted site, where it never will) the page offers what runs here.
+  const runnerReady = connectRunner().then((found) => {
+    runner = found;
+    if (runner) {
+      const names = runner.languages.filter((l) => l.available).map((l) => l.label.split(" ")[0]);
+      terminal.write(DIM(`Local runner connected: ${[...new Set(names)].join(", ")} run on this computer with live input.\r\n`));
+    }
+    updateSupportedLine();
+    handleCodeChange();
+    return Boolean(runner);
+  });
 
   // A read-only window into the terminal, for the end-to-end tests and for
   // anyone debugging in the console. It cannot run or change anything.
-  window.__tcc = Object.freeze({ readTerminal: () => terminal.readAll(), isolated: session.available });
+  window.__tcc = Object.freeze({
+    readTerminal: () => terminal.readAll(),
+    isolated: session.available,
+    status: () => $("output-status").textContent,
+    runnerReady,
+  });
 
   console.log("%c CODING TERMINAL COLLECTIVE", "color: #0ff; font-size: 20px; font-weight: bold;");
 }
