@@ -63,6 +63,8 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const SAFE_WORD = /^[A-Za-z0-9_@+=:,./-]+$/;
 const SAFE_PATH = /^[A-Za-z0-9_./-]+$/;
 const SEGMENT = /^[^\\/:*?"<>|\u0000-\u001f]+$/;
+// Terminal colour and cursor codes, for tools that print them whatever they are told.
+const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 
 /** A refusal with a status, and for an edit how often the text occurs. */
 export class WorkspaceError extends SessionError {
@@ -451,7 +453,10 @@ export class Workspaces {
     const program = findProgram(check.command, this.env);
     if (!program) throw new WorkspaceError(422, `"${check.command}" was not found on this computer.`);
 
-    const env = childEnvironment(this.env, { [DEPTH_VARIABLE]: String(this.depth + 1) });
+    // What a check prints is read by a program, and by a model after that: no
+    // colour codes. NO_COLOR only: with FORCE_COLOR set as well, Node warns
+    // that one of them is ignored, and that warning would land in the output.
+    const env = childEnvironment(this.env, { [DEPTH_VARIABLE]: String(this.depth + 1), NO_COLOR: "1" });
     // Every word was checked against SAFE_WORD or SAFE_PATH, so the line for a
     // .cmd shim needs no quoting beyond the shim's own path.
     const child = program.viaCmd
@@ -462,7 +467,7 @@ export class Workspaces {
 
     const run = { id: randomBytes(12).toString("hex"), check: check.name, started: Date.now(), ended: null, exitCode: null, output: "", produced: 0, done: false, child };
     const take = (chunk) => {
-      const text = chunk.toString("utf8");
+      const text = chunk.toString("utf8").replace(ANSI, "");
       run.produced += text.length;
       run.output = (run.output + text).slice(-WORKSPACE_LIMITS.checkBuffer);
     };

@@ -43,6 +43,7 @@ beforeAll(async () => {
   write("src/crlf.txt", "one\r\ntwo\r\nthree\r\n");
   write("src/pass.mjs", `console.log("checked ok, depth " + process.env.${DEPTH_VARIABLE} + ", secret " + process.env.TCC_TEST_SECRET);\n`);
   write("src/fail.mjs", 'console.error("it is wrong");\nprocess.exit(3);\n');
+  write("src/colour.mjs", 'console.log("\\u001b[31mred\\u001b[39m, NO_COLOR is " + process.env.NO_COLOR + ", FORCE_COLOR is " + process.env.FORCE_COLOR);\n');
   write("src/slow.mjs", 'import { writeFileSync } from "node:fs";\nsetTimeout(() => writeFileSync(new URL("./alive.txt", import.meta.url), "still running"), 3000);\nsetTimeout(() => {}, 60000);\n');
   write("docs/long.txt", Array.from({ length: 1000 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
   write("data/blob.bin", Buffer.from([1, 2, 0, 3, 4]));
@@ -73,6 +74,7 @@ beforeAll(async () => {
         checks: {
           pass: { title: "Passes", command: "node", args: ["src/pass.mjs"] },
           fail: { title: "Fails", command: "node", args: ["src/fail.mjs"] },
+          colour: { title: "Prints in colour", command: "node", args: ["src/colour.mjs"] },
           slow: { title: "Never ends", command: "node", args: ["src/slow.mjs"], timeoutSeconds: 1 },
           wait: { title: "Waits to be stopped", command: "node", args: ["src/slow.mjs"], timeoutSeconds: 60 },
           loose: { title: "A loosely written pattern", cwd: "src", command: "node", args: ["{path}"], pathMustMatch: "mjs" },
@@ -325,6 +327,12 @@ describe("checks", () => {
     const status = await finished(started.body.id);
     expect(status.exitCode).toBe(0);
     expect(status.output).toContain("checked ok, depth 1, secret undefined");
+  });
+
+  it("asks a check for plain text, and takes the colour codes out of what it prints anyway", async () => {
+    const status = await finished((await post("/work/copy/check", { check: "colour" })).body.id);
+    expect(status.output).toContain("red, NO_COLOR is 1, FORCE_COLOR is undefined");
+    expect(status.output).not.toContain("\u001b");
   });
 
   it("reports a check that fails, with what it printed", async () => {
