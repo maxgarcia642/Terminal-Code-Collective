@@ -33,6 +33,7 @@ up front and nothing in the source is replaced.
 | C++ collective (2 tools) | this page, WebAssembly | `cin` | `src/live/wasi.worker.js`, `public/wasm/` |
 | Brainfuck | this page | `,` | `src/live/js.worker.js` |
 | Java collective (17 projects), and your own Java, C, C++, Rust, TypeScript | your computer, through the local runner | `Scanner`, `scanf`, `cin`, `read_line`, `readline` | `runner/`, `src/live/runner.js` |
+| SQL: PostgreSQL in WebAssembly (PGlite), with pgTAP | your computer, through the local runner; the database lives in memory for one run | `\prompt 'text' name`, then `:'name'`, as in psql | `runner/sql-run.mjs` |
 
 **In this page** means the program runs inside the browser and nothing is sent
 anywhere. `input()`, `prompt()` and `cin >>` block until you press Enter. Ctrl+C
@@ -233,7 +234,16 @@ docs/adr/           eight architecture decision records
 - `PLANNED` Java inside the browser page (TeaVM). Today Java runs live through the
   local runner, and is unavailable on the hosted site.
 - PowerShell is left out on purpose: run through pipes, `Read-Host` does not print
-  its prompt, and printing a prompt and then waiting is the point.
+  its prompt, and printing a prompt and then waiting is the point. Bash too: on
+  Windows it is WSL's, which needs a Linux distribution installed, and `read -p`
+  hides its prompt in a pipe the same way. Both can still run as a workspace
+  check (`"command": "powershell", "args": ["-NoProfile", "-File", "check.ps1"]`).
+- SQL runs a script the way `psql -v ON_ERROR_STOP=1 -f` does: each result as a
+  table, the first error with its line, and nothing after it. Only `\prompt` and
+  `\echo` of psql's backslash commands are understood; a typed value goes in
+  quoted (`:'name'`, `:"name"`), never raw, so typed text cannot become SQL.
+  `E'...'` strings with backslash escapes are not followed when looking for
+  `:'name'` and semicolons.
 - `PLANNED` Go, Ruby and other toolchains for the runner. Each needs an entry in
   `runner/languages.mjs` and a typed-input test; none is listed until it has both.
 - `PLANNED` clang-tidy, cppcheck and PMD as backend analyzers.

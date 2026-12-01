@@ -8,6 +8,12 @@
  *
  * Not listed: PowerShell. Run through pipes, Read-Host does not print its
  * prompt, and showing a prompt and then waiting is the point of this runner.
+ * Not listed: bash. On Windows it is WSL's, which needs a Linux distribution
+ * installed, and `read -p` has the same trouble with its prompt as Read-Host.
+ *
+ * SQL runs in PostgreSQL compiled to WebAssembly (PGlite, a dependency of this
+ * project, so nothing else is installed): sql-run.mjs reads input the way psql
+ * does, with \prompt, and has pgTAP for tests.
  *
  * Only languages that the test suite actually exercises are listed
  * (tests/runner/languages.test.mjs runs a program with typed input in each one
@@ -16,12 +22,13 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const UNBUFFER = join(HERE, "unbuffer.c");
+const SQL_RUN = join(HERE, "sql-run.mjs");
 const WINDOWS = process.platform === "win32";
 const EXE = WINDOWS ? "program.exe" : "program";
 
@@ -61,6 +68,15 @@ function findVcvars() {
   if (!base) return null;
   const vcvars = join(base, "VC", "Auxiliary", "Build", "vcvars64.bat");
   return existsSync(vcvars) ? { vcvars, base } : null;
+}
+
+/** The installed version of a package of this project, or null when it is not installed. */
+function packageVersion(...name) {
+  try {
+    return JSON.parse(readFileSync(join(HERE, "..", "node_modules", ...name, "package.json"), "utf8")).version ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function nodeMajorMinor(command) {
@@ -200,9 +216,33 @@ export const LANGUAGES = [
       run: { command: WINDOWS ? EXE : `./${EXE}`, args: [], local: true },
     }),
   },
+  {
+    id: "sql",
+    label: "SQL (PostgreSQL in PGlite)",
+    extensions: ["sql"],
+    input: "\\prompt 'text' name, then :'name'",
+    detect: () => {
+      const pglite = packageVersion("@electric-sql", "pglite");
+      const pgtap = packageVersion("@electric-sql", "pglite-pgtap");
+      if (!pglite || !pgtap || !existsSync(SQL_RUN)) return null;
+      return { command: process.execPath, version: `PGlite ${pglite} with pgTAP (PostgreSQL in WebAssembly)` };
+    },
+    plan: (tool) => ({ file: "main.sql", run: { command: tool.command, args: [...NODE_PRELOAD, SQL_RUN, "main.sql"] } }),
+  },
 ];
 
-const ALIASES = { "c++": "cpp", js: "javascript", node: "javascript", ts: "typescript", py: "python", rs: "rust" };
+const ALIASES = {
+  "c++": "cpp",
+  js: "javascript",
+  node: "javascript",
+  ts: "typescript",
+  py: "python",
+  rs: "rust",
+  postgres: "sql",
+  postgresql: "sql",
+  psql: "sql",
+  pgsql: "sql",
+};
 
 export function normalizeLanguage(name) {
   const key = String(name ?? "").toLowerCase();

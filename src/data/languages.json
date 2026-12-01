@@ -1,5 +1,5 @@
 {
-  "$comment": "What the site says it can run, and how each language reads input. tests/unit/languages.test.js checks this file against the code: every `live` entry has a path in main.js, and every `runner` entry is a toolchain runner/languages.mjs defines. Edit this file, not the HTML.",
+  "$comment": "What the site says it can run, and how each language reads input. tests/unit/runner.test.js checks this file against the code: every `runner` entry is a toolchain runner/languages.mjs defines. Edit this file, not the HTML.",
   "live": [
     { "language": "python", "label": "Python 3.14", "short": "Python", "how": "Pyodide (CPython compiled to WebAssembly), in this page", "input": "input()" },
     { "language": "javascript", "label": "JavaScript", "short": "JavaScript", "how": "your browser's own engine, in a worker", "input": "prompt(), Node's readline and process.stdin" },
@@ -13,7 +13,8 @@
     { "language": "rust", "label": "Rust", "input": "stdin().read_line" },
     { "language": "typescript", "label": "TypeScript", "input": "readline" },
     { "language": "python", "label": "Python (your own install)", "input": "input()" },
-    { "language": "javascript", "label": "JavaScript (Node.js)", "input": "readline" }
+    { "language": "javascript", "label": "JavaScript (Node.js)", "input": "readline" },
+    { "language": "sql", "label": "SQL (PostgreSQL in PGlite, with pgTAP)", "input": "\\prompt 'text' name, as psql does" }
   ],
   "batch": [
     { "language": "java", "label": "Java" },

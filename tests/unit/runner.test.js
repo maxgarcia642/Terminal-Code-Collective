@@ -212,6 +212,7 @@ const HELLO = {
     "}",
     "",
   ].join("\n"),
+  sql: ["\\prompt 'name: ' name", "SELECT 'hello ' || :'name' AS greeting;", ""].join("\n"),
 };
 
 describe("every language the runner lists", () => {
@@ -236,6 +237,51 @@ describe("every language the runner lists", () => {
       180_000,
     );
   }
+
+  const sql = toolchains.has("sql");
+  it("offers SQL wherever the project's own dependencies are installed (PGlite and pgTAP are among them)", () => {
+    expect(sql).toBe(true);
+  });
+
+  it.skipIf(!sql)("SQL: runs pgTAP tests, the way Keystone's access-rule tests are written", async () => {
+    const code = ["CREATE EXTENSION pgtap;", "SELECT plan(2);", "SELECT ok(true, 'it runs');", "SELECT is(2 + 2, 4, 'it counts');", "SELECT * FROM finish();", ""].join("\n");
+    const result = await converse("sql", code, []);
+    expect(result.output).toContain("ok 1 - it runs");
+    expect(result.output).toContain("ok 2 - it counts");
+    expect(result.output).not.toContain("not ok");
+    expect(result.exit, result.output).toBe(0);
+  }, 120_000);
+
+  it.skipIf(!sql)("SQL: names the line of the first error, and runs nothing after it", async () => {
+    const code = ["SELECT 1 AS one;", "SELECT *", "  FROM nowhere;", "SELECT 'not reached' AS two;", ""].join("\n");
+    const result = await converse("sql", code, []);
+    expect(result.output).toContain('main.sql:3: ERROR:  relation "nowhere" does not exist');
+    expect(result.output).not.toContain("not reached");
+    expect(result.exit, result.output).toBe(1);
+  }, 120_000);
+
+  it.skipIf(!sql)("SQL: shows each result before the statement that fails, and that statement's line when PostgreSQL gives no position", async () => {
+    // pgTAP's is() with two untyped strings fails without a position in the text.
+    const code = ["CREATE EXTENSION pgtap;", "SELECT 'first' AS one;", "SELECT is('a', 'a');", ""].join("\n");
+    const result = await converse("sql", code, []);
+    expect(result.output).toContain(" first");
+    expect(result.output).toMatch(/main\.sql:3: ERROR: {2}could not determine polymorphic type/);
+    expect(result.exit, result.output).toBe(1);
+  }, 120_000);
+
+  it.skipIf(!sql)("SQL: refuses a psql command it does not have instead of skipping it", async () => {
+    const result = await converse("sql", ["SELECT 1 AS one;", "\\dt", "SELECT 2 AS two;", ""].join("\n"), []);
+    expect(result.output).toContain("main.sql:2: \\dt is a psql command this runner does not have");
+    expect(result.output).not.toContain(" two");
+    expect(result.exit, result.output).toBe(1);
+  }, 120_000);
+
+  it.skipIf(!sql)("SQL: drops the byte-order mark Windows PowerShell puts in front of piped input", async () => {
+    const result = await converse("sql", HELLO.sql, [{ waitFor: "name", send: "\uFEFFAda\n" }]);
+    expect(result.output).toContain("hello Ada");
+    expect(result.output).not.toContain("\uFEFF");
+    expect(result.exit, result.output).toBe(0);
+  }, 120_000);
 
   it("reports a language with no toolchain as unavailable instead of trying", async () => {
     const r = await post("/exec/run", { language: "cobol", code: "x" });
