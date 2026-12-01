@@ -98,10 +98,70 @@ Without them the browser withholds `SharedArrayBuffer`, input cannot block,
 and the page says so instead of failing quietly. For batch languages, set
 `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (see `.env.example`).
 
+## Workspace mode
+
+Off unless you start the runner with a workspaces file. It lets one other
+program on this computer work in a folder you name: read its files, make one
+exact edit, run a check you listed, and undo. Keystone's Workshop uses it as
+its hands; the page of this site does not use it at all.
+
+```bash
+node runner/server.mjs --workspaces workspaces.json --allow-origin http://localhost:4173
+```
+
+It prints a **pairing code**. Type it into the program you want to let in. The
+code is this launch's token: it is never written anywhere else, and a new one
+is made at every start.
+
+The workspaces file belongs **outside** every workspace, so that nothing
+working inside one can widen its own permissions:
+
+```json
+{
+  "workspaces": [
+    {
+      "name": "keystone-copy",
+      "root": "C:/work/keystone-copy",
+      "checks": {
+        "typecheck": { "title": "TypeScript types", "cwd": "app", "command": "npx", "args": ["tsc", "-b"], "timeoutSeconds": 900 },
+        "unit": {
+          "title": "One unit test file", "cwd": "app", "command": "npx", "args": ["vitest", "run", "{path}"],
+          "pathMustMatch": "^src/[A-Za-z0-9_./-]+\\.test\\.tsx?$", "timeoutSeconds": 900
+        }
+      }
+    }
+  ]
+}
+```
+
+| It will | It will not |
+|---|---|
+| List a folder, read up to 400 lines of a text file at a time, search text files for a piece of text | Read, list, search or write `.git`, `node_modules`, `target`, `dist`, files named `.env*`, or key files (`*.pem`, `*.key`, `*.pfx`, `id_rsa*`) |
+| Replace a piece of text that occurs **exactly once** in a file (the file's own line endings are kept), or create a new file | Guess: text that is missing or occurs twice is turned down with the count, and the file is not touched |
+| Run a check from the file above, with `{path}` replaced by a path that matches `pathMustMatch`, uses only letters, digits and `_ . / -`, and names a file that exists | Run anything that arrives in a request. A command and its arguments are single plain words; there is no shell |
+| Undo the last edit of a file, or every edit since it started; show `git diff` when the folder is a git checkout | Touch a file it did not edit, commit, push, or leave the folder: paths are checked as written and again after links are followed |
+
+Who may call `/work`: the same rules as `/exec` (this loopback address, this
+launch's token, JSON, 1 MB), and in addition each origin you name with
+`--allow-origin`, which then gets cross-origin headers for exactly that origin.
+`/exec` gains nothing from the flag.
+
+**A check runs the workspace's own code with your user rights.** Whoever may
+edit a file and then run a check can therefore run anything. Use a copy, and
+let the calling program show you each edit first.
+
+**One level only.** Every check is started with `KEYSTONE_WORKSHOP_DEPTH=1`. A
+runner that finds that variable already set to 1 or more refuses workspace
+mode, and a Keystone built or served by a check does not open its Workshop. A
+copy that is being worked on cannot start working on a copy of its own.
+
+Set `TCC_GIT` to the full path of `git` if it is not on your `PATH`; without
+git the diff is empty and everything else works.
+
 ## Tests
 
 ```bash
-npm test                 # strict type-check + 87 unit tests
+npm test                 # strict type-check + 134 unit tests
 npm run test:e2e         # 13 checks in headless Chromium against a preview (needs Playwright)
 npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
@@ -111,6 +171,7 @@ npm run build && npm run test:matrix   # all 46 coursework programs, typed throu
 | Every one of the 46 coursework programs, answered a line at a time in the page: Python 1–27 and C++ 1–2 in the browser, Java 1–17 through the runner. Where native CPython prints the same thing twice, the page must print all of it, in order | `tests/e2e/matrix.e2e.mjs`, `tests/coursework/scripts.mjs` |
 | One freshly written program per language (Python, JavaScript, Java, C, C++, Rust, TypeScript) prints a prompt, waits, and reads the typed line | `tests/e2e/matrix.e2e.mjs`, `tests/unit/runner.test.js` |
 | Who may reach the runner: token, loopback Host, same-origin, JSON only, size limits, no cross-origin headers, no path traversal, no inherited secrets | `tests/unit/runner.test.js` |
+| Workspace mode: only the named origin, nothing outside the workspace or in its closed parts (also through a link), edits exact and undoable, only listed checks with checked words, time limits, one level deep | `tests/unit/workspace.test.js` |
 | The WebAssembly C++ matches a native build on both tools (g++, clang++ or MSVC), and exits cleanly on end of input | `tests/unit/wasi.test.js` |
 | The site embeds the canonical coursework exactly, not a rewrite | `tests/unit/codedata.test.js` |
 | Router failover, circuit breaker, timeouts, request validation, CORS, rate limit (hosted engine) | `tests/unit/router.test.ts` |
@@ -121,7 +182,10 @@ npm run build && npm run test:matrix   # all 46 coursework programs, typed throu
 
 Measured on Windows 11 with Python 3.12, JDK 21, MSVC 2022, Rust 1.98 and
 Node 24 (21 November 2026): 87 of 87, 13 of 13, and 53 of 53. A toolchain that
-is not installed is reported as SKIP by the matrix, never as a pass.
+is not installed is reported as SKIP by the matrix, never as a pass. With
+workspace mode (1 December 2026) the unit tests are 134 of 134; the two
+browser suites were not run again for it, since the page does not change.
+
 ## ANALYZE
 
 Deterministic feedback only (`src/analysis/`): Ruff 0.17 on Python with rules
@@ -155,6 +219,7 @@ src/terminal.js     xterm.js with a small line editor (echo, Backspace, Enter, ^
 src/codeData.js     GENERATED from collectives/ — do not edit
 src/data/           the language list the site claims
 public/wasm/        the compiled C++ collective and its BUILDINFO.json
+runner/             the local runner: languages, sessions, and workspace mode (workspaces.mjs)
 supabase/functions/ tier 2: edge function and the shared router
 backend/            docker compose for Piston, Judge0, Caddy, Uptime Kuma
 scripts/            asset setup, code generation, sync, wasm build, language check

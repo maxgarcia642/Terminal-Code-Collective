@@ -20,6 +20,16 @@
  *   4. a request with a body is JSON and under 1 MB.
  * No cross-origin headers are ever sent, so a preflight from another site
  * fails. It listens on 127.0.0.1 only.
+ *
+ * Workspace mode (off unless started with --workspaces <config.json>) adds
+ * /work: reading, one exact edit and listed checks inside named folders, for
+ * another program on this computer. See workspaces.mjs. The same four rules
+ * hold for /work, with one widening that the person asks for by name: an
+ * origin given with --allow-origin may call /work (never /exec), and gets the
+ * cross-origin headers for exactly that origin. It still needs the token,
+ * which this process prints at start and the person carries over by hand.
+ *
+ *   node runner/server.mjs --workspaces workspaces.json --allow-origin http://localhost:4173
  */
 
 import http from "node:http";
@@ -29,6 +39,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { detectAll, describe } from "./languages.mjs";
 import { Sessions, SessionError } from "./sessions.mjs";
+import { Workspaces, loadWorkspaces } from "./workspaces.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MAX_BODY = 1_048_576;
@@ -67,15 +78,19 @@ function sameToken(given, expected) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** Why a request to /exec is refused, or null when it may proceed. */
-export function refusal(req, { port, token }) {
+/**
+ * Why a request is refused, or null when it may proceed. `otherOrigins` are
+ * the origins named with --allow-origin; only /work passes any.
+ */
+export function refusal(req, { port, token }, otherOrigins = new Set()) {
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
   const host = String(req.headers.host ?? "").toLowerCase();
   if (!allowedHosts.has(host)) return { status: 403, message: "This runner only answers on its own loopback address." };
   const origin = req.headers.origin;
-  if (origin !== undefined && origin !== `http://${host}`) return { status: 403, message: "Requests from other sites are refused." };
+  const named = origin !== undefined && otherOrigins.has(origin);
+  if (origin !== undefined && origin !== `http://${host}` && !named) return { status: 403, message: "Requests from other sites are refused." };
   const site = req.headers["sec-fetch-site"];
-  if (site !== undefined && site !== "same-origin") return { status: 403, message: "Requests from other sites are refused." };
+  if (site !== undefined && site !== "same-origin" && !named) return { status: 403, message: "Requests from other sites are refused." };
   if (!sameToken(req.headers["x-tcc-token"], token)) return { status: 401, message: "Missing or wrong runner token." };
   if (req.method === "POST") {
     const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
@@ -84,15 +99,21 @@ export function refusal(req, { port, token }) {
   return null;
 }
 
-function send(res, status, body) {
+function send(res, status, body, extra = {}) {
   const raw = JSON.stringify(body);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(raw),
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
+    ...extra,
   });
   res.end(raw);
+}
+
+/** An origin as a browser sends it: a scheme and a host, nothing after. */
+export function isOrigin(text) {
+  return typeof text === "string" && /^[a-z][a-z0-9+.-]*:\/\/[A-Za-z0-9.\-[\]:]+$/.test(text);
 }
 
 async function readJson(req) {
@@ -113,9 +134,48 @@ async function readJson(req) {
   }
 }
 
-export function createRunner({ port = 8787, token = randomBytes(24).toString("hex"), dist = join(ROOT, "dist"), limits, toolchains = detectAll() } = {}) {
+export function createRunner({
+  port = 8787,
+  token = randomBytes(24).toString("hex"),
+  dist = join(ROOT, "dist"),
+  limits,
+  toolchains = detectAll(),
+  workspaces = null,
+  allowOrigins = [],
+} = {}) {
   const sessions = new Sessions(toolchains, limits);
   const state = { port, token };
+  // Workspace mode exists only when a config was loaded; without one /work is a 404 like any other path.
+  const work = workspaces ? new Workspaces(workspaces) : null;
+  const otherOrigins = new Set(work ? allowOrigins.filter(isOrigin) : []);
+
+  async function workApi(req, res, url) {
+    const origin = req.headers.origin;
+    const cors = origin !== undefined && otherOrigins.has(origin) ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {};
+    if (req.method === "OPTIONS") {
+      // A preflight carries no token. It is answered for a named origin on this address, and for nobody else.
+      const host = String(req.headers.host ?? "").toLowerCase();
+      const here = [`127.0.0.1:${state.port}`, `localhost:${state.port}`, `[::1]:${state.port}`].includes(host);
+      if (!here || cors["Access-Control-Allow-Origin"] === undefined) return send(res, 403, { error: "Requests from other sites are refused." });
+      res.writeHead(204, {
+        ...cors,
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "content-type, x-tcc-token",
+        "Access-Control-Allow-Private-Network": "true",
+        "Access-Control-Max-Age": "600",
+      });
+      return res.end();
+    }
+    const denied = refusal(req, state, otherOrigins);
+    if (denied) return send(res, denied.status, { error: denied.message }, cors);
+    try {
+      const body = req.method === "POST" ? await readJson(req) : {};
+      return send(res, 200, await work.route(req.method, url.pathname, url.searchParams, body), cors);
+    } catch (err) {
+      if (!(err instanceof SessionError)) throw err;
+      return send(res, err.status, { error: err.message, ...(err.details ?? {}) }, cors);
+    }
+  }
 
   async function api(req, res, url) {
     const denied = refusal(req, state);
@@ -190,6 +250,11 @@ export function createRunner({ port = 8787, token = randomBytes(24).toString("he
         if (res.headersSent) return res.destroy();
         send(res, err instanceof SessionError ? err.status : 500, { error: err instanceof SessionError ? err.message : "The runner failed to handle that request." });
       });
+    } else if (work && (url.pathname === "/work" || url.pathname.startsWith("/work/"))) {
+      workApi(req, res, url).catch(() => {
+        if (res.headersSent) return res.destroy();
+        send(res, 500, { error: "The runner failed to handle that request." });
+      });
     } else {
       page(req, res, url);
     }
@@ -198,6 +263,7 @@ export function createRunner({ port = 8787, token = randomBytes(24).toString("he
   return {
     server,
     sessions,
+    work,
     token,
     listen: () =>
       new Promise((resolve, reject) => {
@@ -210,6 +276,7 @@ export function createRunner({ port = 8787, token = randomBytes(24).toString("he
     close: () =>
       new Promise((resolve) => {
         sessions.shutdown();
+        work?.shutdown();
         server.close(() => resolve());
         server.closeAllConnections?.();
       }),
@@ -221,9 +288,33 @@ function argument(name, fallback) {
   return i !== -1 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
 }
 
+/** Every value given for a flag that may be repeated. */
+function argumentsFor(name) {
+  return process.argv.flatMap((arg, i) => (arg === name && process.argv[i + 1] ? [process.argv[i + 1]] : []));
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number.parseInt(argument("--port", process.env.TCC_RUNNER_PORT ?? "8787"), 10);
-  const runner = createRunner({ port, ...(process.env.TCC_RUNNER_TOKEN ? { token: process.env.TCC_RUNNER_TOKEN } : {}) });
+  const configPath = argument("--workspaces", null);
+  const allowOrigins = argumentsFor("--allow-origin");
+  let workspaces = null;
+  if (configPath) {
+    try {
+      workspaces = loadWorkspaces(configPath);
+    } catch (error) {
+      console.error(`Workspace mode was not started: ${error.message}`);
+      process.exit(2);
+    }
+    const bad = allowOrigins.filter((origin) => !isOrigin(origin));
+    if (bad.length) {
+      console.error(`Workspace mode was not started: not an origin (a scheme and a host, nothing after): ${bad.join(", ")}`);
+      process.exit(2);
+    }
+  } else if (allowOrigins.length) {
+    console.error("--allow-origin only means something together with --workspaces.");
+    process.exit(2);
+  }
+  const runner = createRunner({ port, workspaces, allowOrigins, ...(process.env.TCC_RUNNER_TOKEN ? { token: process.env.TCC_RUNNER_TOKEN } : {}) });
   const actual = await runner.listen();
   const found = describe(runner.sessions.toolchains);
   console.log(`Terminal Code Collective · local runner`);
@@ -232,6 +323,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const missing = found.filter((l) => !l.available).map((l) => l.label);
   if (missing.length) console.log(`  not installed here: ${missing.join(", ")}`);
   console.log(`  Programs run with your own user rights, as they would from your terminal.`);
+  if (runner.work) {
+    const info = runner.work.info();
+    console.log(`  workspace mode is ON for: ${info.workspaces.map((w) => `${w.name} (${w.checks.map((c) => c.name).join(", ") || "no checks"})`).join("; ")}`);
+    console.log(`    also answers /work for: ${allowOrigins.length ? allowOrigins.join(", ") : "no other origin"}`);
+    console.log(`    pairing code: ${runner.token}`);
+    console.log(`    Give the pairing code only to the program you want to let in. A check runs the workspace's own code with your rights.`);
+  }
   console.log(`  Only this page can reach the runner. Press Ctrl+C to stop it.`);
   const stop = () => runner.close().then(() => process.exit(0));
   process.on("SIGINT", stop);

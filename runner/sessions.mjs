@@ -53,7 +53,7 @@ export function childEnvironment(source = process.env, extra = {}) {
   return { ...env, ...extra };
 }
 
-function killTree(child) {
+export function killTree(child) {
   if (!child || child.exitCode !== null || !child.pid) return;
   if (process.platform === "win32") {
     spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).on("error", () => {});
