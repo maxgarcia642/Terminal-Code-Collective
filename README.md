@@ -159,10 +159,54 @@ copy that is being worked on cannot start working on a copy of its own.
 Set `TCC_GIT` to the full path of `git` if it is not on your `PATH`; without
 git the diff is empty and everything else works.
 
+### Connectors (MCP servers)
+
+The same workspaces file may list Model Context Protocol servers, whose tools
+the Workshop's planner may then ask for. The runner starts a server on first
+use and talks to it over its standard input and output (`runner/connectors.mjs`):
+
+```json
+{
+  "workspaces": [ ... ],
+  "mcpServers": {
+    "notes": {
+      "title": "Project notes",
+      "command": "node",
+      "args": ["C:/tools/notes-mcp/server.mjs"],
+      "tools": ["search_notes", "read_note"],
+      "timeoutSeconds": 60,
+      "passEnv": ["NOTES_TOKEN"],
+      "env": { "NOTES_LANGUAGE": "en" }
+    }
+  }
+}
+```
+
+| It will | It will not |
+|---|---|
+| Start a server the file lists, with the command and arguments the file gives, when Keystone first asks for its tools | Start anything named in a request, or a server whose program, folder or file arguments lie inside a workspace (the team could change it, then call it) |
+| Offer the tools the file lists **by name** (`tools` is required) | Offer a tool the server adds later; offer a listed tool whose description or arguments changed after it was first listed (withheld until the runner restarts) |
+| Check arguments against the tool's own schema (names, types, required ones), up to 16 KB | Pass arguments that do not fit, without the server seeing them |
+| Return text, cut at 24,000 characters, and name what it left out (pictures, audio) | Answer a server's questions: no sampling, no roots, no elicitation (a ping is answered) |
+| Give the server `KEYSTONE_WORKSHOP_DEPTH` one higher, the variables named in `passEnv`, and the plain values in `env` | Give it the runner's other environment, where tokens and keys live |
+| Stop waiting after `timeoutSeconds` (60 unless set, at most 600) and tell the server so; run one call at a time per server; restart a server that died on its next use | Keep a message larger than 4 MB: the server is stopped instead |
+
+`GET /work/tools` lists every server's tools (starting the servers);
+`POST /work/tools/call` with `{"server", "tool", "arguments"}` makes one call.
+Both are under the `/work` rules above. `/work/info` names the servers without
+starting them.
+
+**A connector's server runs with your user rights and may reach the
+internet.** Keystone offers no connector tool while its Offline mode is on,
+asks you before every call, and gives the planner what a tool returns as
+data, not as instructions. Prefer an installed server to `npx -y`, which
+downloads code at every start. Put secrets in the runner's environment and
+name them in `passEnv`; never in the file.
+
 ## Tests
 
 ```bash
-npm test                 # strict type-check + 134 unit tests
+npm test                 # strict type-check + 179 unit tests
 npm run test:e2e         # 13 checks in headless Chromium against a preview (needs Playwright)
 npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
@@ -173,6 +217,7 @@ npm run build && npm run test:matrix   # all 46 coursework programs, typed throu
 | One freshly written program per language (Python, JavaScript, Java, C, C++, Rust, TypeScript) prints a prompt, waits, and reads the typed line | `tests/e2e/matrix.e2e.mjs`, `tests/unit/runner.test.js` |
 | Who may reach the runner: token, loopback Host, same-origin, JSON only, size limits, no cross-origin headers, no path traversal, no inherited secrets | `tests/unit/runner.test.js` |
 | Workspace mode: only the named origin, nothing outside the workspace or in its closed parts (also through a link), edits exact and undoable, only listed checks with checked words, time limits, one level deep | `tests/unit/workspace.test.js` |
+| Connectors: started only when asked, only listed tools of listed servers, arguments checked before the server sees them, text only and limited, a changed tool withheld, no secrets and one level of depth for the server, no questions answered but ping, a server that hangs, floods or dies dealt with, `.cmd` shims given plain words only | `tests/unit/connectors.test.js` (with a fake MCP server written by the test) |
 | The WebAssembly C++ matches a native build on both tools (g++, clang++ or MSVC), and exits cleanly on end of input | `tests/unit/wasi.test.js` |
 | The site embeds the canonical coursework exactly, not a rewrite | `tests/unit/codedata.test.js` |
 | Router failover, circuit breaker, timeouts, request validation, CORS, rate limit (hosted engine) | `tests/unit/router.test.ts` |
@@ -186,6 +231,10 @@ Node 24 (21 November 2026): 87 of 87, 13 of 13, and 53 of 53. A toolchain that
 is not installed is reported as SKIP by the matrix, never as a pass. With
 workspace mode (1 December 2026) the unit tests are 134 of 134; the two
 browser suites were not run again for it, since the page does not change.
+With SQL and connectors (2 December 2026) they are 179 of 179, the connector
+tests among them caught all 22 deliberate breakages of `runner/connectors.mjs`
+tried on them, and the connectors were run against a server built on the
+official MCP SDK (1.32.1): started, listed, called, and refused bad arguments.
 
 ## ANALYZE
 

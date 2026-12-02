@@ -29,6 +29,10 @@
  * cross-origin headers for exactly that origin. It still needs the token,
  * which this process prints at start and the person carries over by hand.
  *
+ * A workspaces file may also list MCP servers ("mcpServers"); then /work/tools
+ * lists the tools the file allows and /work/tools/call calls one, under the
+ * same rules. See connectors.mjs.
+ *
  *   node runner/server.mjs --workspaces workspaces.json --allow-origin http://localhost:4173
  */
 
@@ -40,6 +44,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { detectAll, describe } from "./languages.mjs";
 import { Sessions, SessionError } from "./sessions.mjs";
 import { Workspaces, loadWorkspaces } from "./workspaces.mjs";
+import { Connectors, loadConnectors } from "./connectors.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MAX_BODY = 1_048_576;
@@ -141,13 +146,27 @@ export function createRunner({
   limits,
   toolchains = detectAll(),
   workspaces = null,
+  connectors = [],
   allowOrigins = [],
 } = {}) {
   const sessions = new Sessions(toolchains, limits);
   const state = { port, token };
   // Workspace mode exists only when a config was loaded; without one /work is a 404 like any other path.
   const work = workspaces ? new Workspaces(workspaces) : null;
+  // Connectors exist only inside workspace mode, and only when the same file lists some.
+  const tools = work && connectors.length > 0 ? new Connectors({ depth: workspaces.depth, servers: connectors }) : null;
   const otherOrigins = new Set(work ? allowOrigins.filter(isOrigin) : []);
+
+  async function workAnswer(req, url, body) {
+    if (req.method === "GET" && url.pathname === "/work/info") return { ...work.info(), connectors: tools ? tools.summary() : [] };
+    if (url.pathname === "/work/tools" || url.pathname === "/work/tools/call") {
+      if (!tools) throw new SessionError(404, "This runner's workspaces file lists no MCP servers.");
+      if (req.method === "GET" && url.pathname === "/work/tools") return tools.list();
+      if (req.method === "POST" && url.pathname === "/work/tools/call") return tools.call(body.server, body.tool, body.arguments ?? {});
+      throw new SessionError(405, "That is not something workspace mode does.");
+    }
+    return work.route(req.method, url.pathname, url.searchParams, body);
+  }
 
   async function workApi(req, res, url) {
     const origin = req.headers.origin;
@@ -170,7 +189,7 @@ export function createRunner({
     if (denied) return send(res, denied.status, { error: denied.message }, cors);
     try {
       const body = req.method === "POST" ? await readJson(req) : {};
-      return send(res, 200, await work.route(req.method, url.pathname, url.searchParams, body), cors);
+      return send(res, 200, await workAnswer(req, url, body), cors);
     } catch (err) {
       if (!(err instanceof SessionError)) throw err;
       return send(res, err.status, { error: err.message, ...(err.details ?? {}) }, cors);
@@ -264,6 +283,7 @@ export function createRunner({
     server,
     sessions,
     work,
+    connectors: tools,
     token,
     listen: () =>
       new Promise((resolve, reject) => {
@@ -277,6 +297,7 @@ export function createRunner({
       new Promise((resolve) => {
         sessions.shutdown();
         work?.shutdown();
+        tools?.shutdown();
         server.close(() => resolve());
         server.closeAllConnections?.();
       }),
@@ -298,9 +319,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const configPath = argument("--workspaces", null);
   const allowOrigins = argumentsFor("--allow-origin");
   let workspaces = null;
+  let connectors = [];
   if (configPath) {
     try {
       workspaces = loadWorkspaces(configPath);
+      connectors = loadConnectors(configPath, workspaces);
     } catch (error) {
       console.error(`Workspace mode was not started: ${error.message}`);
       process.exit(2);
@@ -314,7 +337,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error("--allow-origin only means something together with --workspaces.");
     process.exit(2);
   }
-  const runner = createRunner({ port, workspaces, allowOrigins, ...(process.env.TCC_RUNNER_TOKEN ? { token: process.env.TCC_RUNNER_TOKEN } : {}) });
+  const runner = createRunner({ port, workspaces, connectors, allowOrigins, ...(process.env.TCC_RUNNER_TOKEN ? { token: process.env.TCC_RUNNER_TOKEN } : {}) });
   const actual = await runner.listen();
   const found = describe(runner.sessions.toolchains);
   console.log(`Terminal Code Collective · local runner`);
@@ -327,6 +350,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const info = runner.work.info();
     console.log(`  workspace mode is ON for: ${info.workspaces.map((w) => `${w.name} (${w.checks.map((c) => c.name).join(", ") || "no checks"})`).join("; ")}`);
     console.log(`    also answers /work for: ${allowOrigins.length ? allowOrigins.join(", ") : "no other origin"}`);
+    if (connectors.length) {
+      console.log(`    connectors (MCP), started on first use: ${connectors.map((c) => `${c.name} (${c.tools.join(", ")})`).join("; ")}`);
+      console.log(`    A connector's server runs with your rights and may reach the internet. Keystone asks you before every call, and offers none in Offline mode.`);
+    }
     console.log(`    pairing code: ${runner.token}`);
     console.log(`    Give the pairing code only to the program you want to let in. A check runs the workspace's own code with your rights.`);
   }
