@@ -18,8 +18,17 @@
  *   3. it carries the token generated for this launch, which is written into
  *      the page this server hands out and nowhere else;
  *   4. a request with a body is JSON and under 1 MB.
- * No cross-origin headers are ever sent, so a preflight from another site
- * fails. It listens on 127.0.0.1 only.
+ * No cross-origin headers are sent unless an origin is named as below, so a
+ * preflight from another site fails. It listens on 127.0.0.1 only.
+ *
+ * One widening of /exec, which the person asks for by name: an origin given
+ * with --allow-exec-origin may run programs too (Keystone's chat does, for a
+ * model on this computer, after the person has read each program and said
+ * yes). It gets the cross-origin headers for exactly that origin and still
+ * needs the token, which this process prints at start and the person carries
+ * over by hand. No other origin gains anything.
+ *
+ *   node runner/server.mjs --allow-exec-origin http://localhost:4173
  *
  * Workspace mode (off unless started with --workspaces <config.json>) adds
  * /work: reading, one exact edit and listed checks inside named folders, for
@@ -148,6 +157,7 @@ export function createRunner({
   workspaces = null,
   connectors = [],
   allowOrigins = [],
+  execOrigins = [],
 } = {}) {
   const sessions = new Sessions(toolchains, limits);
   const state = { port, token };
@@ -156,6 +166,30 @@ export function createRunner({
   // Connectors exist only inside workspace mode, and only when the same file lists some.
   const tools = work && connectors.length > 0 ? new Connectors({ depth: workspaces.depth, servers: connectors }) : null;
   const otherOrigins = new Set(work ? allowOrigins.filter(isOrigin) : []);
+  // Origins that may run programs (/exec). Named on their own: --allow-origin never opens /exec.
+  const execOthers = new Set(execOrigins.filter(isOrigin));
+
+  const onThisAddress = (req) =>
+    [`127.0.0.1:${state.port}`, `localhost:${state.port}`, `[::1]:${state.port}`].includes(String(req.headers.host ?? "").toLowerCase());
+
+  /** Cross-origin headers for a request from one of `named`, and none for anybody else. */
+  function corsFor(req, named) {
+    const origin = req.headers.origin;
+    return origin !== undefined && named.has(origin) ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {};
+  }
+
+  /** A preflight carries no token. It is answered for a named origin on this address, and for nobody else. */
+  function preflight(req, res, cors) {
+    if (!onThisAddress(req) || cors["Access-Control-Allow-Origin"] === undefined) return send(res, 403, { error: "Requests from other sites are refused." });
+    res.writeHead(204, {
+      ...cors,
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "content-type, x-tcc-token",
+      "Access-Control-Allow-Private-Network": "true",
+      "Access-Control-Max-Age": "600",
+    });
+    return res.end();
+  }
 
   async function workAnswer(req, url, body) {
     if (req.method === "GET" && url.pathname === "/work/info") return { ...work.info(), connectors: tools ? tools.summary() : [] };
@@ -169,22 +203,8 @@ export function createRunner({
   }
 
   async function workApi(req, res, url) {
-    const origin = req.headers.origin;
-    const cors = origin !== undefined && otherOrigins.has(origin) ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {};
-    if (req.method === "OPTIONS") {
-      // A preflight carries no token. It is answered for a named origin on this address, and for nobody else.
-      const host = String(req.headers.host ?? "").toLowerCase();
-      const here = [`127.0.0.1:${state.port}`, `localhost:${state.port}`, `[::1]:${state.port}`].includes(host);
-      if (!here || cors["Access-Control-Allow-Origin"] === undefined) return send(res, 403, { error: "Requests from other sites are refused." });
-      res.writeHead(204, {
-        ...cors,
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "content-type, x-tcc-token",
-        "Access-Control-Allow-Private-Network": "true",
-        "Access-Control-Max-Age": "600",
-      });
-      return res.end();
-    }
+    const cors = corsFor(req, otherOrigins);
+    if (req.method === "OPTIONS") return preflight(req, res, cors);
     const denied = refusal(req, state, otherOrigins);
     if (denied) return send(res, denied.status, { error: denied.message }, cors);
     try {
@@ -196,35 +216,49 @@ export function createRunner({
     }
   }
 
-  async function api(req, res, url) {
-    const denied = refusal(req, state);
-    if (denied) return send(res, denied.status, { error: denied.message });
-
+  /** What /exec answers: [status, body]. */
+  async function execAnswer(req, url) {
     const path = url.pathname;
     if (req.method === "GET" && path === "/exec/languages") {
-      return send(res, 200, { platform: process.platform, languages: describe(toolchains), limits: { maxSessions: sessions.limits.maxSessions } });
+      return [200, { platform: process.platform, languages: describe(toolchains), limits: { maxSessions: sessions.limits.maxSessions } }];
     }
     if (req.method === "POST" && path === "/exec/run") {
       const body = await readJson(req);
-      return send(res, 200, await sessions.start({ language: body.language, code: body.code }));
+      return [200, await sessions.start({ language: body.language, code: body.code })];
     }
     const match = /^\/exec\/run\/([a-f0-9]{24})\/(events|stdin|eof|kill)$/.exec(path);
     if (match) {
       const [, id, action] = match;
       if (req.method === "GET" && action === "events") {
         const from = Number.parseInt(url.searchParams.get("from") ?? "0", 10);
-        return send(res, 200, await sessions.read(id, Number.isFinite(from) && from >= 0 ? from : 0));
+        return [200, await sessions.read(id, Number.isFinite(from) && from >= 0 ? from : 0)];
       }
       if (req.method === "POST") {
         const body = await readJson(req);
         if (action === "stdin") sessions.write(id, body.data);
         else if (action === "eof") sessions.end(id);
         else if (action === "kill") sessions.kill(id);
-        else return send(res, 405, { error: "Method not allowed." });
-        return send(res, 200, { ok: true });
+        else return [405, { error: "Method not allowed." }];
+        return [200, { ok: true }];
       }
     }
-    return send(res, req.method === "GET" || req.method === "POST" ? 404 : 405, { error: "Not found." });
+    return [req.method === "GET" || req.method === "POST" ? 404 : 405, { error: "Not found." }];
+  }
+
+  async function api(req, res, url) {
+    // Only an origin named with --allow-exec-origin gets cross-origin headers; the page needs none.
+    const cors = corsFor(req, execOthers);
+    if (req.method === "OPTIONS") return preflight(req, res, cors);
+    const denied = refusal(req, state, execOthers);
+    if (denied) return send(res, denied.status, { error: denied.message }, cors);
+    try {
+      const [status, body] = await execAnswer(req, url);
+      return send(res, status, body, cors);
+    } catch (err) {
+      // Said here, with the headers, so a named origin can read why.
+      if (!(err instanceof SessionError)) throw err;
+      return send(res, err.status, { error: err.message }, cors);
+    }
   }
 
   function page(req, res, url) {
@@ -318,6 +352,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const port = Number.parseInt(argument("--port", process.env.TCC_RUNNER_PORT ?? "8787"), 10);
   const configPath = argument("--workspaces", null);
   const allowOrigins = argumentsFor("--allow-origin");
+  const execOrigins = argumentsFor("--allow-exec-origin");
+  const badExec = execOrigins.filter((origin) => !isOrigin(origin));
+  if (badExec.length) {
+    console.error(`The runner was not started: not an origin (a scheme and a host, nothing after): ${badExec.join(", ")}`);
+    process.exit(2);
+  }
   let workspaces = null;
   let connectors = [];
   if (configPath) {
@@ -337,7 +377,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error("--allow-origin only means something together with --workspaces.");
     process.exit(2);
   }
-  const runner = createRunner({ port, workspaces, connectors, allowOrigins, ...(process.env.TCC_RUNNER_TOKEN ? { token: process.env.TCC_RUNNER_TOKEN } : {}) });
+  const runner = createRunner({ port, workspaces, connectors, allowOrigins, execOrigins, ...(process.env.TCC_RUNNER_TOKEN ? { token: process.env.TCC_RUNNER_TOKEN } : {}) });
   const actual = await runner.listen();
   const found = describe(runner.sessions.toolchains);
   console.log(`Terminal Code Collective · local runner`);
@@ -354,8 +394,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(`    connectors (MCP), started on first use: ${connectors.map((c) => `${c.name} (${c.tools.join(", ")})`).join("; ")}`);
       console.log(`    A connector's server runs with your rights and may reach the internet. Keystone asks you before every call, and offers none in Offline mode.`);
     }
+  }
+  if (execOrigins.length) {
+    console.log(`  also runs programs for: ${execOrigins.join(", ")}`);
+    console.log(`    A program that page sends runs with your rights, like one you start yourself. Keystone shows you each one first and runs it only when you say yes.`);
+  }
+  if (runner.work || execOrigins.length) {
     console.log(`    pairing code: ${runner.token}`);
-    console.log(`    Give the pairing code only to the program you want to let in. A check runs the workspace's own code with your rights.`);
+    console.log(`    Give the pairing code only to the program you want to let in.${runner.work ? " A check runs the workspace's own code with your rights." : ""}`);
   }
   console.log(`  Only this page can reach the runner. Press Ctrl+C to stop it.`);
   const stop = () => runner.close().then(() => process.exit(0));

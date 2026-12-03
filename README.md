@@ -12,6 +12,13 @@ anywhere on the site.
 - The programs it runs: `Original-School-Coding`
 - Companion write-up: *Before the Assistant* (`Garcia_Before_the_Assistant.docx`)
 
+**Part of Keystone, and a program of its own.** Keystone lists this terminal
+among its programs as *Terminal Matrix*. Keystone's Workshop works through its
+workspace mode, and Keystone's chat may run a program here for a model on this
+computer, after you have read the program and said yes (see "Running programs
+for another page" below). This repository keeps its own version (`VERSION`),
+tests and releases, and runs without Keystone: nothing in it needs Keystone.
+
 ## How this README is written
 
 The first version's README described a three-engine failover router that the
@@ -203,10 +210,33 @@ data, not as instructions. Prefer an installed server to `npx -y`, which
 downloads code at every start. Put secrets in the runner's environment and
 name them in `passEnv`; never in the file.
 
+## Running programs for another page (`--allow-exec-origin`)
+
+Off unless you name the page. Keystone's chat uses it, so that a model on this
+computer can run a short program here and read what it printed:
+
+```bash
+node runner/server.mjs --allow-exec-origin http://localhost:4173
+```
+
+The runner prints a **pairing code**, as in workspace mode; type it into
+Keystone (Keystone Programs, under Terminal Matrix). That origin may then call
+`/exec` the way this site's own page does: `GET /exec/languages`,
+`POST /exec/run` with `{"language", "code"}`, then the run's `events`,
+`stdin`, `eof` and `kill`. It gets cross-origin headers for exactly that origin
+and still needs this launch's token, the loopback Host and JSON; every other
+origin is refused as before (`tests/unit/execorigin.test.js`). `--allow-origin`
+does not open `/exec`, and `--allow-exec-origin` does not open `/work`. Both may
+be given to one runner.
+
+**A program run this way has your user rights**, like every program the runner
+starts. Keystone shows you each program before it runs and runs it only when
+you say yes, and it offers no runs while its Offline mode is on.
+
 ## Tests
 
 ```bash
-npm test                 # strict type-check + 179 unit tests
+npm test                 # strict type-check + 187 unit tests
 npm run test:e2e         # 13 checks in headless Chromium against a preview (needs Playwright)
 npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
@@ -218,6 +248,7 @@ npm run build && npm run test:matrix   # all 46 coursework programs, typed throu
 | Who may reach the runner: token, loopback Host, same-origin, JSON only, size limits, no cross-origin headers, no path traversal, no inherited secrets | `tests/unit/runner.test.js` |
 | Workspace mode: only the named origin, nothing outside the workspace or in its closed parts (also through a link), edits exact and undoable, only listed checks with checked words, time limits, one level deep | `tests/unit/workspace.test.js` |
 | Connectors: started only when asked, only listed tools of listed servers, arguments checked before the server sees them, text only and limited, a changed tool withheld, no secrets and one level of depth for the server, no questions answered but ping, a server that hangs, floods or dies dealt with, `.cmd` shims given plain words only | `tests/unit/connectors.test.js` (with a fake MCP server written by the test) |
+| Runs for another page: only the origin named with `--allow-exec-origin`, with headers for exactly it, still behind the token and the loopback Host; a run's output, exit code and refusals readable by it; `--allow-origin` alone opens no `/exec`; a malformed origin stops the start | `tests/unit/execorigin.test.js` |
 | The WebAssembly C++ matches a native build on both tools (g++, clang++ or MSVC), and exits cleanly on end of input | `tests/unit/wasi.test.js` |
 | The site embeds the canonical coursework exactly, not a rewrite | `tests/unit/codedata.test.js` |
 | Router failover, circuit breaker, timeouts, request validation, CORS, rate limit (hosted engine) | `tests/unit/router.test.ts` |
@@ -235,6 +266,9 @@ With SQL and connectors (2 December 2026) they are 179 of 179, the connector
 tests among them caught all 22 deliberate breakages of `runner/connectors.mjs`
 tried on them, and the connectors were run against a server built on the
 official MCP SDK (1.32.1): started, listed, called, and refused bad arguments.
+With runs for another page (3 December 2026, version 3.1.0) they are 187 of
+187; six of the eight new tests fail on the runner before the change, and the
+other two check that nothing else was opened.
 
 ## ANALYZE
 

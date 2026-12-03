@@ -1,7 +1,9 @@
-Terminal-Code-Collective 3.0.0
-Build: 2026-11-17
+Terminal-Code-Collective 3.1.0
+Build: 2026-12-03
 Tier 1 (live, in the browser): Python 3.14 via Pyodide 314.0.8; C++ collective as WASI
 Tier 2 (batch): self-hosted Piston + Judge0 behind the code-executor edge function
-Tests: 61 unit (npm test) · 10 end-to-end in Chromium (npm run test:e2e)
+Local runner: Python, JavaScript, TypeScript, Java, C, C++, Rust, SQL (PGlite); workspace mode, connectors (MCP), and runs for a page named with --allow-exec-origin
+Tests: 187 unit (npm test) · 13 end-to-end in Chromium (npm run test:e2e)
+Part of Keystone (as Terminal Matrix), and a program of its own: it runs without Keystone
 Predecessor: https://garciacode-terminalcollective.bolt.host/
 Companion write-up: Garcia_Before_the_Assistant.docx
