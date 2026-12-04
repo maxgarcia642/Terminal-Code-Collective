@@ -23,7 +23,7 @@
 
 import { readFileSync, writeFileSync, statSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, dirname, resolve } from "node:path";
+import { join, dirname, resolve, relative, sep, isAbsolute, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -34,6 +34,20 @@ const sourceDir =
   fromFlag !== -1 && process.argv[fromFlag + 1]
     ? resolve(process.argv[fromFlag + 1])
     : join(repoRoot, "collectives");
+
+/**
+ * Where the collectives were read from, as the generated files say it:
+ * relative to this repository, with forward slashes. Both files are
+ * committed and published, so they must not name a folder of the machine
+ * that made them. On Windows the old `replace(repoRoot + "/", "./")` matched
+ * nothing, and the whole path, user name included, was written.
+ */
+const relativeSource = relative(repoRoot, sourceDir).split(sep).join("/");
+const shownSource = isAbsolute(relativeSource)
+  ? basename(sourceDir)
+  : relativeSource.startsWith("../")
+    ? relativeSource
+    : `./${relativeSource}`;
 
 const SOURCES = [
   {
@@ -70,7 +84,7 @@ const banner = `// GENERATED FILE — DO NOT EDIT BY HAND.
 // source would not reach the copy the website actually runs.
 //
 // Regenerate with:  npm run generate
-// Source:           ${sourceDir.replace(repoRoot + "/", "./")}
+// Source:           ${shownSource}
 // Generated:        ${new Date().toISOString()}
 `;
 
@@ -115,7 +129,7 @@ const target = join(repoRoot, "src/codeData.js");
 writeFileSync(target, out, "utf8");
 writeFileSync(
   join(repoRoot, "collectives/MANIFEST.json"),
-  JSON.stringify({ generatedFrom: sourceDir, entries: manifest }, null, 2) + "\n",
+  JSON.stringify({ generatedFrom: shownSource, entries: manifest }, null, 2) + "\n",
   "utf8",
 );
 
