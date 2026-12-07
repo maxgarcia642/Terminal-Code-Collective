@@ -1,123 +1,68 @@
-import { EditorView, basicSetup } from 'codemirror';
-import { EditorState } from '@codemirror/state';
-import { python } from '@codemirror/lang-python';
-import { java } from '@codemirror/lang-java';
-import { cpp } from '@codemirror/lang-cpp';
-import { javascript } from '@codemirror/lang-javascript';
-import { oneDark } from '@codemirror/theme-one-dark';
-import { pythonCode, javaCode, cppCode } from './codeData.js';
-import { initMatrix } from './matrix.js';
-import { detectLanguage, getLanguageDisplayName, getSupportedLanguages, LANGUAGES } from './languageDetector.js';
+import { EditorView, basicSetup } from "codemirror";
+import { EditorState } from "@codemirror/state";
+import { python } from "@codemirror/lang-python";
+import { java } from "@codemirror/lang-java";
+import { cpp } from "@codemirror/lang-cpp";
+import { javascript } from "@codemirror/lang-javascript";
+import { oneDark } from "@codemirror/theme-one-dark";
+import { pythonCode, javaCode, cppCode, collectiveManifest } from "./codeData.js";
+import { initMatrix } from "./matrix.js";
+import { detectLanguage, getLanguageDisplayName } from "./languageDetector.js";
+import { createTerminal, CYAN, DIM, RED, YELLOW } from "./terminal.js";
+import { createTurtleWindow } from "./turtle-canvas.js";
+import { LiveSession } from "./live/session.js";
+import { connectRunner } from "./live/runner.js";
+import { runBatch, batchConfigured, fetchRuntimes } from "./batch.js";
+import { analyze, formatReport } from "./analysis/analyze.js";
+import languages from "./data/languages.json";
+
+// The C++ collective is compiled ahead of time; see scripts/build-cpp-wasm.sh.
+const CPP_WASM_URL = "/wasm/cpp_collective.wasm";
+
+// How each program runs:
+//   live-python  Pyodide in this page            live-wasm  precompiled WebAssembly
+//   live-script  JavaScript / Brainfuck worker   runner     a real toolchain on this computer
+const TABS = {
+  python: { label: "Python collective", filename: "garcia_python_collective.py", language: "python", run: "live-python" },
+  java: { label: "Java collective", filename: "Main.java", language: "java", run: "runner" },
+  cpp: { label: "C++ collective", filename: "garcia_cpp_collective.cpp", language: "cpp", run: "live-wasm" },
+  custom: { label: "your code", filename: null, language: null, run: "detect" },
+};
+
+/** Languages this page runs by itself, with no runner and no server. */
+const IN_BROWSER = { python: "live-python", javascript: "live-script", brainfuck: "live-script" };
 
 let editors = {};
-let outputHistory = '';
-let sessionState = {
-  language: null,
-  challenge: null,
-  challengeName: null,
-  inputsNeeded: [],
-  inputsCollected: [],
-  step: 'menu'
-};
+let terminal;
+let session;
+let turtle;
+let runner = null; // the local runner, when this page was served by it
+let batchQueue = [];
+let batchRunning = false;
 
-const challengeData = {
-  python: {
-    1: { name: 'List of Flavors', inputs: ['how many combinations to show (1-10)'] },
-    2: { name: 'List Numbers Command', inputs: ['item 1', 'item 2', 'item 3', 'item 4', 'item 5'] },
-    3: { name: 'Looping the Array', inputs: ['number 1', 'number 2', 'number 3', 'number 4', 'number 5'] },
-    4: { name: 'User Info Input', inputs: ['your name', 'your age', 'your birth year'] },
-    5: { name: 'Missing Numbers', inputs: ['number 1 (0-100)', 'number 2', 'number 3', 'number 4', 'number 5'] },
-    6: { name: 'DNA Sequence Analysis', inputs: [] },
-    7: { name: 'The Calculator', inputs: ['first number', 'operation (ADD/SUB/MULT/DIV/EXP/SQRT)', 'second number (skip for SQRT)'] },
-    8: { name: 'Divisibility by 7', inputs: ['start number', 'end number (max 500)'] },
-    9: { name: 'Numbers & Letters Input', inputs: ['a sentence to analyze'] },
-    10: { name: 'Circle Area (v1)', inputs: ['the radius'] },
-    11: { name: 'Rock Paper Scissors', inputs: ['rock, paper, or scissors'] },
-    12: { name: 'Circle Area (v2)', inputs: ['the radius'] },
-    13: { name: 'Password Validator', inputs: ['a password to check'] },
-    14: { name: 'Dictionary Demo', inputs: [] },
-    15: { name: 'Sum Two Random Numbers', inputs: [] },
-    16: { name: 'Temperature Conversion', inputs: ['temperature with scale (e.g. 100C)', 'convert to (F/C/K)'] },
-    17: { name: 'Password Generator', inputs: ['include custom word? (yes/no)', 'custom word (if yes)', 'password length (8-30)'] },
-    18: { name: 'Watch Program', inputs: ['mode (time/timer/stopwatch/reaction/back)', 'duration in seconds (for timer/stopwatch, max 60)'] },
-    19: { name: 'List Multiplication', inputs: ['number 1', 'number 2', 'number 3', 'number 4', 'number 5'] },
-    20: { name: 'Euclidean Algorithm (GCD)', inputs: ['first number', 'second number'] },
-    21: { name: 'Question Marks Puzzle', inputs: ['a string to check (e.g. aa6???9)'] },
-    22: { name: 'Prime Number Checker', inputs: ['a number to check'] },
-    23: { name: 'Dark Outside?', inputs: ['hour (0-23)', 'timezone (Eastern/Central/Mountain/Pacific)'] },
-    24: { name: 'Target Text Matching', inputs: ['target text (max 10 chars)'] },
-    25: { name: 'Heads or Tails', inputs: ['heads or tails'] },
-    26: { name: 'Quadratic Equation Solver', inputs: ['coefficient a', 'coefficient b', 'coefficient c'] },
-    27: { name: 'Story Game: Top Secret', inputs: ['your codename (e.g. Agent, Johnny Bravo)', 'the passcode (hint: Encryption)', 'action when you find bomb (run/defuse)', 'wire color to cut (red/blue/green/yellow/orange)'] }
-  },
-  java: {
-    1: { name: 'Weight Converter', inputs: ['amount to convert', 'from unit (lbs/kg/oz/g/st/mg)', 'to unit (lbs/kg/oz/g/st/mg)'] },
-    2: { name: 'Driving Cost Calculator', inputs: ['distance (miles)', 'gallons used', 'price per gallon'] },
-    3: { name: 'Rounding Demo', inputs: [] },
-    4: { name: 'Heads or Tails', inputs: ['heads or tails'] },
-    5: { name: 'Random Element', inputs: ['element 1', 'element 2', 'element 3', 'element 4', 'element 5'] },
-    6: { name: 'Matrix Keywords', inputs: [] },
-    7: { name: 'Connect Four', inputs: ['column (1-7)', 'column (1-7)', 'column (1-7)', 'column (1-7)', 'column (1-7)', 'column (1-7)', 'column (1-7)', 'column (1-7)'] },
-    8: { name: 'Circle Overlap', inputs: ['circle 1 x', 'circle 1 y', 'circle 1 radius', 'circle 2 x', 'circle 2 y', 'circle 2 radius'] },
-    9: { name: 'Pentagon Area', inputs: ['distance from center to vertex'] },
-    10: { name: 'SSN Validator', inputs: ['social security number (XXX-XX-XXXX)'] },
-    11: { name: 'Character Limit', inputs: ['text to check', 'character limit'] },
-    12: { name: 'Tuition Calculator', inputs: ['starting tuition', 'annual increase (e.g. 0.05)', 'number of years'] },
-    13: { name: 'Max Digit Occurrence', inputs: ['a number'] },
-    14: { name: 'Array Summation', inputs: ['row 1 (comma-separated)', 'row 2 (comma-separated)'] },
-    15: { name: 'Return Statement Demo', inputs: [] },
-    16: { name: 'Factorial Calculator', inputs: ['a number (max 20)'] },
-    17: { name: 'GPS Program', inputs: ['location A latitude', 'location A longitude', 'location B latitude', 'location B longitude'] }
-  },
-  cpp: {
-    1: { name: 'Bike Race Calculator', inputs: ['your name', 'your distance (km)', 'your time (hours)'] },
-    2: { name: 'Scamazon Tech Shop', hint: 'Products: [a]USB-C Hub $29.99 [b]Wireless Mouse $24.99 [c]Mechanical Keyboard $89.99 [d]4K Webcam $79.99 [e]Gaming Monitor $299.99 [f]Laptop Stand $39.99 [g]Ring Light $34.99 [h]Bluetooth Earbuds $49.99 [i]External SSD $109.99 [j]Portable Charger $29.99 [k]HDMI Cable $12.99 [l]USB Flash Drive $9.99 [m]Microphone $129.99 [n]Graphics Tablet $69.99 [o]Raspberry Pi Kit $74.99', inputs: ['product letter (a-o)', 'quantity (1-10)', 'your balance ($)', 'shipping cost ($)', 'tip percent (0-100)', 'tax percent (0-20)', 'checkout? (y/n)', 'payment (cash/card)'] },
-    3: { name: 'Scientific Calculator', inputs: ['mode (basic/sqrt/trig/log/convert/factorial/constants/quadratic)', 'value 1', 'value 2 (operator for basic: +,-,*,/,^,%)', 'value 3 (if needed)'] }
-  }
-};
-
-function scrollOutputToBottom() {
-  const output = document.getElementById('output-display');
-  if (output) {
-    requestAnimationFrame(() => {
-      output.scrollTop = output.scrollHeight;
-    });
-  }
-}
-
-function appendToHistory(text) {
-  outputHistory += text;
-  const output = document.getElementById('output-display');
-  if (output) {
-    output.textContent = outputHistory;
-    scrollOutputToBottom();
-  }
-}
-
-function clearLine() {
-  appendToHistory('\n');
-}
+// ---------------------------------------------------------------- effects
+// Unchanged from the original site.
 
 function triggerGlitch() {
-  const container = document.querySelector('.main-container');
+  const container = document.querySelector(".main-container");
   if (container) {
-    container.classList.add('glitch-effect');
-    setTimeout(() => container.classList.remove('glitch-effect'), 200);
+    container.classList.add("glitch-effect");
+    setTimeout(() => container.classList.remove("glitch-effect"), 200);
   }
 }
 
 function triggerShake(element) {
   if (element) {
-    element.classList.add('shake-effect');
-    setTimeout(() => element.classList.remove('shake-effect'), 300);
+    element.classList.add("shake-effect");
+    setTimeout(() => element.classList.remove("shake-effect"), 300);
   }
 }
 
 function createSpark(x, y) {
-  const spark = document.createElement('div');
-  spark.className = 'spark';
-  spark.style.left = x + 'px';
-  spark.style.top = y + 'px';
+  const spark = document.createElement("div");
+  spark.className = "spark";
+  spark.style.left = x + "px";
+  spark.style.top = y + "px";
   document.body.appendChild(spark);
 
   const angle = Math.random() * Math.PI * 2;
@@ -125,13 +70,13 @@ function createSpark(x, y) {
   const endX = x + Math.cos(angle) * distance;
   const endY = y + Math.sin(angle) * distance;
 
-  spark.animate([
-    { transform: 'translate(0, 0) scale(1)', opacity: 1 },
-    { transform: `translate(${endX - x}px, ${endY - y}px) scale(0)`, opacity: 0 }
-  ], {
-    duration: 600 + Math.random() * 400,
-    easing: 'cubic-bezier(0, 0.5, 0.5, 1)'
-  }).onfinish = () => spark.remove();
+  spark.animate(
+    [
+      { transform: "translate(0, 0) scale(1)", opacity: 1 },
+      { transform: `translate(${endX - x}px, ${endY - y}px) scale(0)`, opacity: 0 },
+    ],
+    { duration: 600 + Math.random() * 400, easing: "cubic-bezier(0, 0.5, 0.5, 1)" },
+  ).onfinish = () => spark.remove();
 }
 
 function createSparkBurst(element) {
@@ -139,338 +84,236 @@ function createSparkBurst(element) {
   const rect = element.getBoundingClientRect();
   const centerX = rect.left + rect.width / 2;
   const centerY = rect.top + rect.height / 2;
-
-  for (let i = 0; i < 12; i++) {
-    setTimeout(() => createSpark(centerX, centerY), i * 30);
-  }
+  for (let i = 0; i < 12; i++) setTimeout(() => createSpark(centerX, centerY), i * 30);
 }
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
-const EDGE_FUNCTION_URL = `${SUPABASE_URL}/functions/v1/code-executor`;
-const PISTON_API = 'https://emkc.org/api/v2/piston';
+// --------------------------------------------------------------- helpers
 
-const embeddedLanguageMap = {
-  'python': { name: 'python', version: '3.10.0' },
-  'java': { name: 'java', version: '15.0.2' },
-  'cpp': { name: 'c++', version: '10.2.0' },
-  'c++': { name: 'c++', version: '10.2.0' },
-};
+const $ = (id) => document.getElementById(id);
+const activeTab = () => document.querySelector(".tab.active").dataset.tab;
 
-let currentDetectedLanguage = null;
-
-async function runCode(code, language, stdin = '') {
-  try {
-    const response = await fetch(EDGE_FUNCTION_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-      },
-      body: JSON.stringify({
-        code: code,
-        language: language.name,
-        stdin: stdin,
-      })
-    });
-
-    if (!response.ok) {
-      throw new Error(`Edge function error: ${response.status}`);
-    }
-
-    const text = await response.text();
-    if (!text || text.trim() === '') {
-      throw new Error('Empty response');
-    }
-
-    let result;
-    try {
-      result = JSON.parse(text);
-    } catch {
-      throw new Error('Invalid JSON response');
-    }
-
-    if (result.success) {
-      return { success: true, output: result.output || '(no output)' };
-    } else {
-      return { success: false, output: result.error || 'Unknown error' };
-    }
-  } catch (error) {
-    console.log('Edge function failed, using fallback:', error.message);
-    return await runCodeFallback(code, language, stdin);
-  }
+function setStatus(text) {
+  $("output-status").textContent = text;
 }
 
-async function runCodeFallback(code, language, stdin = '') {
-  try {
-    const response = await fetch(`${PISTON_API}/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        language: language.name,
-        version: language.version,
-        files: [{ content: code }],
-        stdin: stdin
-      })
-    });
-
-    if (!response.ok) {
-      throw new Error(`Server error: ${response.status}`);
-    }
-
-    const text = await response.text();
-    if (!text || text.trim() === '') {
-      throw new Error('Empty response from Piston');
-    }
-
-    let result;
-    try {
-      result = JSON.parse(text);
-    } catch {
-      throw new Error('Invalid JSON from Piston');
-    }
-
-    if (result.run) {
-      let output = '';
-      if (result.run.stdout) output += result.run.stdout;
-      if (result.run.stderr) output += '\nSTDERR:\n' + result.run.stderr;
-      if (result.compile && result.compile.stderr) {
-        output = 'COMPILE ERROR:\n' + result.compile.stderr + '\n' + output;
-      }
-      return { success: result.run.code === 0, output: output || '(no output)' };
-    }
-    return { success: false, output: 'Unexpected response from server' };
-  } catch (error) {
-    return { success: false, output: 'Execution failed: ' + error.message };
-  }
+function showHexagonMonitor() {
+  $("hexagon-monitor").classList.add("active");
+  // xterm measures its container; it was invisible until now.
+  requestAnimationFrame(() => terminal.refit());
 }
 
-function resetSessionState() {
-  sessionState = {
-    language: null,
-    challenge: null,
-    challengeName: null,
-    inputsNeeded: [],
-    inputsCollected: [],
-    step: 'menu'
-  };
+function hideHexagonMonitor() {
+  $("hexagon-monitor").classList.remove("active");
 }
 
-function getNextPrompt() {
-  if (sessionState.step === 'menu') {
-    return 'Enter challenge/project number (or press enter for menu)';
-  }
-  if (sessionState.step === 'collecting' && sessionState.inputsNeeded.length > 0) {
-    const inputIndex = sessionState.inputsCollected.length;
-    const nextInput = sessionState.inputsNeeded[inputIndex];
-    const inputNum = inputIndex + 1;
-    const total = sessionState.inputsNeeded.length;
-    return `Input ${inputNum}/${total}: Enter ${nextInput}`;
-  }
-  return 'Enter input';
+function setExecuteLabel(running) {
+  const btn = $("execute-btn");
+  btn.querySelector(".btn-icon").innerHTML = running ? "&#9632;" : "&#9654;";
+  btn.querySelector(".btn-text").textContent = running ? "STOP" : "EXECUTE";
+  btn.classList.toggle("running", running);
+}
+
+function banner(text) {
+  terminal.write(CYAN(`\r\n${"=".repeat(50)}\r\n${text}\r\n${"=".repeat(50)}\r\n\r\n`));
 }
 
 function updateInputPlaceholder() {
-  const input = document.getElementById('terminal-input');
-  if (input) {
-    input.placeholder = getNextPrompt();
+  const input = $("terminal-input");
+  if (session.running) {
+    input.placeholder = "Type here or in the terminal, then press Enter";
+  } else if (batchQueue.length) {
+    input.placeholder = `${batchQueue.length} line(s) queued for the hosted engine — add more or press EXECUTE`;
+  } else {
+    input.placeholder = "Press EXECUTE, then type when the program asks";
   }
 }
 
-async function executeEmbeddedCode(langKey) {
-  const executeBtn = document.getElementById('execute-btn');
-  const status = document.getElementById('output-status');
-  const outputEl = document.getElementById('output-display');
+/** Where a language runs right now: in the page, on the runner, on a hosted engine, or nowhere. */
+function runModeFor(language) {
+  if (IN_BROWSER[language]) return IN_BROWSER[language];
+  if (runner?.find(language)) return "runner";
+  if (batchConfigured) return "batch";
+  return "unavailable";
+}
 
-  executeBtn.disabled = true;
+function currentSource() {
+  const tab = activeTab();
+  const code = editors[tab].state.doc.toString();
+  if (tab !== "custom") {
+    const entry = TABS[tab];
+    return { tab, code, ...entry, run: entry.run === "runner" ? runModeFor(entry.language) : entry.run };
+  }
+  const filename = $("current-filename")?.textContent || "";
+  const detected = detectLanguage(code, filename === "No file selected" ? "" : filename);
+  return {
+    tab,
+    code,
+    label: getLanguageDisplayName(detected.key),
+    filename: filename === "No file selected" ? `main.${detected.key}` : filename,
+    language: detected.key,
+    detected,
+    run: runModeFor(detected.key),
+  };
+}
+
+// --------------------------------------------------------------- running
+
+async function executeCode() {
+  const btn = $("execute-btn");
+  triggerShake(btn);
+
+  if (session.running) {
+    session.interrupt();
+    return;
+  }
+  if (batchRunning) return;
+
+  const src = currentSource();
   showHexagonMonitor();
+  terminal.focus();
 
-  let code = editors[langKey].state.doc.toString();
-  let detectedLang = embeddedLanguageMap[langKey] || detectLanguage(code);
-
-  sessionState.language = langKey;
-  sessionState.step = 'menu';
-  sessionState.challenge = null;
-  sessionState.inputsCollected = [];
-
-  appendToHistory('\n' + '='.repeat(50) + '\n');
-  appendToHistory(`Executing ${detectedLang.name.toUpperCase()}...\n`);
-  appendToHistory('='.repeat(50) + '\n\n');
-
-  status.textContent = 'Running...';
-
-  const result = await runCode(code, detectedLang, '');
-
-  createSparkBurst(outputEl);
-
-  appendToHistory(result.output + '\n');
-  status.textContent = result.success ? 'Ready for input' : 'Error';
-
-  updateInputPlaceholder();
-  executeBtn.disabled = false;
-}
-
-async function handleUserInput() {
-  const terminalInput = document.getElementById('terminal-input');
-  const executeBtn = document.getElementById('execute-btn');
-  const status = document.getElementById('output-status');
-  const outputEl = document.getElementById('output-display');
-
-  const inputValue = terminalInput.value.trim();
-  terminalInput.value = '';
-
-  triggerGlitch();
-  triggerShake(document.querySelector('.terminal-input-container'));
-
-  const activeTab = document.querySelector('.tab.active').dataset.tab;
-
-  if (activeTab === 'custom') {
-    if (!inputValue) return;
-    appendToHistory(`\n> ${inputValue}\n\n`);
-    executeBtn.disabled = true;
-    showHexagonMonitor();
-
-    const code = editors.custom.state.doc.toString();
-    const filename = document.getElementById('current-filename')?.textContent || '';
-    const detected = detectLanguage(code, filename);
-    currentDetectedLanguage = detected;
-
-    status.textContent = 'Executing...';
-    const result = await runCode(code, detected, inputValue);
-
-    createSparkBurst(outputEl);
-    if (result.provider) {
-      appendToHistory(`[Executed via ${result.provider}]\n\n`);
+  if (src.run === "live-python" || src.run === "live-wasm" || src.run === "live-script") {
+    if (!session.available) {
+      terminal.write(
+        YELLOW(
+          "\r\nLive mode needs cross-origin isolation, and this page was served without it,\r\n" +
+            "so input cannot block. Serve with the headers in vercel.json (or use npm run dev).\r\n",
+        ),
+      );
+      if (runner?.find(src.language)) return runOnThisComputer(src);
+      return;
     }
-    appendToHistory(result.output + '\n');
-    status.textContent = result.success ? 'Complete' : 'Error';
-
-    executeBtn.disabled = false;
-    return;
-  }
-
-  const langKey = activeTab;
-  const code = editors[langKey].state.doc.toString();
-  const detectedLang = embeddedLanguageMap[langKey] || detectLanguage(code);
-
-  if (!inputValue) {
-    appendToHistory(`\n[Returning to menu...]\n\n`);
-    executeBtn.disabled = true;
-    status.textContent = 'Loading menu...';
-
-    const result = await runCode(code, detectedLang, '');
-
-    createSparkBurst(outputEl);
-    appendToHistory(result.output + '\n');
-    status.textContent = 'Ready for input';
-
-    sessionState.step = 'menu';
-    sessionState.challenge = null;
-    sessionState.inputsCollected = [];
+    setExecuteLabel(true);
     updateInputPlaceholder();
-    executeBtn.disabled = false;
+    banner(`LIVE · ${src.label} — type when the program asks; Ctrl+C stops it`);
+    createSparkBurst($("output-display"));
+    if (src.run === "live-python") await session.runPython(src.code, src.filename);
+    else if (src.run === "live-wasm") await session.runWasi(CPP_WASM_URL, "C++ 17");
+    else await session.runScript(src.language, src.code, src.filename, src.label);
+    setExecuteLabel(false);
+    updateInputPlaceholder();
     return;
   }
 
-  appendToHistory(`\n> ${inputValue}\n\n`);
+  if (src.run === "runner") return runOnThisComputer(src);
+  if (src.run === "batch") return runOnBackend(src);
 
-  if (sessionState.step === 'menu') {
-    const challengeNum = parseInt(inputValue);
-    if (isNaN(challengeNum)) {
-      appendToHistory('Please enter a valid number.\n');
-      return;
-    }
+  banner(`${src.label} needs the local runner`);
+  terminal.write(
+    YELLOW(
+      `${src.label} cannot run inside a browser page, so it runs on your own computer with the\r\n` +
+        "compiler or interpreter you already have. Get the code, then in its folder:\r\n\r\n" +
+        "    npm install\r\n    npm run local\r\n\r\n" +
+        "and open the address it prints. You then type into this terminal as usual.\r\n" +
+        "(Python, JavaScript and the C++ collective need nothing: they run right here.)\r\n",
+    ),
+  );
+  setStatus("Needs the local runner");
+}
 
-    const challengeInfo = challengeData[langKey]?.[challengeNum];
-    if (!challengeInfo) {
-      appendToHistory(`Invalid choice: ${challengeNum}\n`);
-      return;
-    }
+/** A real process on this computer, through the local runner. Input is typed live. */
+async function runOnThisComputer(src) {
+  const tool = runner.find(src.language);
+  setExecuteLabel(true);
+  updateInputPlaceholder();
+  banner(`LIVE · ${src.label} on this computer (${tool.version}) — type when the program asks; Ctrl+C stops it`);
+  createSparkBurst($("output-display"));
+  await session.runRemote(runner, tool.id, src.code, src.label);
+  setExecuteLabel(false);
+  updateInputPlaceholder();
+}
 
-    sessionState.challenge = challengeNum;
-    sessionState.challengeName = challengeInfo.name;
-    sessionState.inputsNeeded = challengeInfo.inputs;
-    sessionState.inputsCollected = [];
+async function runOnBackend(src) {
+  const language = src.language === "cpp" ? "c++" : src.language;
+  banner(`HOSTED ENGINE · ${src.label} — this path takes its input up front`);
 
-    if (challengeInfo.inputs.length === 0) {
-      executeBtn.disabled = true;
-      status.textContent = 'Running...';
-
-      const result = await runCode(code, detectedLang, String(challengeNum));
-
-      createSparkBurst(outputEl);
-      appendToHistory(result.output + '\n');
-      status.textContent = 'Ready';
-
-      sessionState.step = 'menu';
-      updateInputPlaceholder();
-      executeBtn.disabled = false;
-    } else {
-      sessionState.step = 'collecting';
-      appendToHistory(`--- Challenge ${challengeNum}: ${challengeInfo.name} ---\n`);
-      if (challengeInfo.hint) {
-        appendToHistory(`${challengeInfo.hint}\n\n`);
-      }
-      appendToHistory(`This challenge needs ${challengeInfo.inputs.length} input(s):\n`);
-      challengeInfo.inputs.forEach((inp, i) => {
-        appendToHistory(`  ${i + 1}. ${inp}\n`);
-      });
-      appendToHistory(`\n`);
-      updateInputPlaceholder();
-    }
-  } else if (sessionState.step === 'collecting') {
-    sessionState.inputsCollected.push(inputValue);
-
-    const remaining = sessionState.inputsNeeded.length - sessionState.inputsCollected.length;
-    if (remaining > 0) {
-      appendToHistory(`Got it! ${remaining} more input(s) needed.\n`);
-    }
-
-    if (sessionState.inputsCollected.length >= sessionState.inputsNeeded.length) {
-      executeBtn.disabled = true;
-      status.textContent = 'Running...';
-
-      const allInputs = [sessionState.challenge, ...sessionState.inputsCollected].join('\n');
-      const result = await runCode(code, detectedLang, allInputs);
-
-      createSparkBurst(outputEl);
-      appendToHistory(result.output + '\n');
-      status.textContent = 'Ready';
-
-      sessionState.step = 'menu';
-      sessionState.challenge = null;
-      sessionState.challengeName = null;
-      sessionState.inputsCollected = [];
-      updateInputPlaceholder();
-      executeBtn.disabled = false;
-    } else {
-      updateInputPlaceholder();
-    }
+  const stdin = batchQueue.length ? batchQueue.join("\n") + "\n" : "";
+  terminal.write(DIM(`stdin: ${batchQueue.length} line(s)${batchQueue.length ? " — " + batchQueue.join(" | ") : ""}\r\n\r\n`));
+  batchQueue = [];
+  batchRunning = true;
+  $("execute-btn").disabled = true;
+  setStatus("Running on the backend…");
+  try {
+    const r = await runBatch({ language, code: src.code, stdin });
+    createSparkBurst($("output-display"));
+    if (r.compileError) terminal.write(RED(`COMPILE ERROR\r\n${r.compileError}\r\n`));
+    if (r.stdout) terminal.write(r.stdout);
+    if (r.stderr) terminal.write(RED(r.stderr));
+    if (r.truncated) terminal.write(YELLOW("\r\n[output truncated at the 256 KB cap]\r\n"));
+    terminal.write(DIM(`\r\n[${r.provider} · exit ${r.exitCode ?? "?"} · ${r.timeMs} ms]\r\n`));
+    setStatus(r.ok ? "Complete" : "Finished with errors");
+  } catch (err) {
+    terminal.write(RED(`${err.message}\r\n`));
+    setStatus("Error");
+  } finally {
+    batchRunning = false;
+    $("execute-btn").disabled = false;
+    updateInputPlaceholder();
   }
 }
+
+function handleInputBox() {
+  const input = $("terminal-input");
+  const value = input.value;
+  input.value = "";
+  triggerGlitch();
+  triggerShake(document.querySelector(".terminal-input-container"));
+
+  if (session.running) {
+    terminal.submitLine(value);
+    return;
+  }
+  if (value === "") return;
+  showHexagonMonitor();
+  // Only a hosted engine needs its input before the program starts. Everything
+  // else is typed while the program runs, so there is nothing to queue.
+  if (currentSource().run !== "batch") {
+    terminal.write(DIM("(nothing is running — press EXECUTE, then type when the program asks)\r\n"));
+    return;
+  }
+  batchQueue.push(value);
+  terminal.write(DIM(`[queued for the hosted engine] ${value}\r\n`));
+  updateInputPlaceholder();
+}
+
+async function runAnalysis() {
+  const btn = $("analyze-btn");
+  triggerShake(btn);
+  const src = currentSource();
+  const language = src.language === "c++" ? "cpp" : src.language;
+  showHexagonMonitor();
+  btn.disabled = true;
+  const previous = $("output-status").textContent;
+  setStatus("Analyzing… (first run loads the analyzers)");
+  try {
+    const report = await analyze({ code: src.code, language, filename: src.filename });
+    terminal.write(formatReport(report));
+    setStatus("Analysis complete");
+  } catch (err) {
+    terminal.write(RED(`\r\nAnalysis failed: ${err.message}\r\n`));
+    setStatus(previous);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------- editors
 
 function createEditor(parent, code, language, readOnly = true) {
-  const langExtension = {
-    python: python(),
-    java: java(),
-    cpp: cpp(),
-    javascript: javascript()
-  }[language] || python();
+  const langExtension = { python: python(), java: java(), cpp: cpp(), javascript: javascript() }[language] || python();
 
-  const customTheme = EditorView.theme({
-    '&': { height: '450px' },
-    '.cm-scroller': { overflow: 'auto' },
-    '.cm-content': {
-      caretColor: '#0f0',
-      fontFamily: "'Courier New', monospace"
+  const customTheme = EditorView.theme(
+    {
+      "&": { height: "450px" },
+      ".cm-scroller": { overflow: "auto" },
+      ".cm-content": { caretColor: "#0f0", fontFamily: "'Courier New', monospace" },
+      ".cm-cursor": { borderLeftColor: "#0f0" },
+      "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": { backgroundColor: "rgba(0, 255, 0, 0.3)" },
+      ".cm-activeLine": { backgroundColor: "rgba(0, 255, 0, 0.1)" },
+      ".cm-activeLineGutter": { backgroundColor: "rgba(0, 255, 0, 0.15)" },
     },
-    '.cm-cursor': { borderLeftColor: '#0f0' },
-    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
-      backgroundColor: 'rgba(0, 255, 0, 0.3)'
-    },
-    '.cm-activeLine': { backgroundColor: 'rgba(0, 255, 0, 0.1)' },
-    '.cm-activeLineGutter': { backgroundColor: 'rgba(0, 255, 0, 0.15)' }
-  }, { dark: false });
+    { dark: false },
+  );
 
   const state = EditorState.create({
     doc: code,
@@ -479,294 +322,242 @@ function createEditor(parent, code, language, readOnly = true) {
       langExtension,
       oneDark,
       EditorView.editable.of(!readOnly),
-      customTheme
-    ]
+      customTheme,
+      EditorView.updateListener.of((u) => {
+        if (u.docChanged && !readOnly) handleCodeChange();
+      }),
+    ],
   });
-
-  const view = new EditorView({
-    state,
-    parent
-  });
-
-  return view;
-}
-
-function showHexagonMonitor() {
-  const hexagon = document.getElementById('hexagon-monitor');
-  hexagon.classList.add('active');
-}
-
-function hideHexagonMonitor() {
-  const hexagon = document.getElementById('hexagon-monitor');
-  hexagon.classList.remove('active');
-}
-
-async function executeCode() {
-  const executeBtn = document.getElementById('execute-btn');
-  const activeTab = document.querySelector('.tab.active').dataset.tab;
-
-  triggerShake(executeBtn);
-
-  if (['python', 'java', 'cpp'].includes(activeTab)) {
-    await executeEmbeddedCode(activeTab);
-  } else if (activeTab === 'custom') {
-    executeBtn.disabled = true;
-    showHexagonMonitor();
-
-    const code = editors.custom.state.doc.toString();
-    const filename = document.getElementById('current-filename')?.textContent || '';
-    const detected = detectLanguage(code, filename);
-    currentDetectedLanguage = detected;
-
-    const status = document.getElementById('output-status');
-    const outputEl = document.getElementById('output-display');
-    const displayName = getLanguageDisplayName(detected.key);
-
-    appendToHistory('\n' + '='.repeat(50) + '\n');
-    appendToHistory(`Executing ${displayName} (${detected.confidence}% confidence)...\n`);
-    appendToHistory(`Provider: Multi-API Smart Router\n`);
-    appendToHistory('='.repeat(50) + '\n\n');
-
-    status.textContent = 'Running...';
-
-    const result = await runCode(code, detected, '');
-
-    createSparkBurst(outputEl);
-
-    if (result.provider) {
-      appendToHistory(`[Executed via ${result.provider}]\n\n`);
-    }
-    appendToHistory(result.output + '\n');
-    status.textContent = result.success ? 'Complete' : 'Error';
-
-    executeBtn.disabled = false;
-  }
+  return new EditorView({ state, parent });
 }
 
 function switchTab(tabName) {
-  document.querySelectorAll('.tab').forEach(tab => {
-    tab.classList.remove('active');
-  });
-
-  document.querySelectorAll('.code-panel').forEach(panel => {
-    panel.classList.remove('active');
-  });
-
+  if (session.running) session.interrupt();
+  document.querySelectorAll(".tab").forEach((tab) => tab.classList.remove("active"));
+  document.querySelectorAll(".code-panel").forEach((panel) => panel.classList.remove("active"));
   const selectedTab = document.querySelector(`[data-tab="${tabName}"]`);
-  const selectedPanel = document.getElementById(`${tabName}-panel`);
-
+  const selectedPanel = $(`${tabName}-panel`);
   if (selectedTab && selectedPanel) {
-    selectedTab.classList.add('active');
-    selectedPanel.classList.add('active');
+    selectedTab.classList.add("active");
+    selectedPanel.classList.add("active");
   }
-
-  resetSessionState();
+  batchQueue = [];
   updateInputPlaceholder();
   hideHexagonMonitor();
+}
+
+function showDetected(detected, withMethod) {
+  const langDisplay = $("detected-language");
+  if (!langDisplay) return;
+  const displayName = getLanguageDisplayName(detected.key);
+  const cls = detected.confidence >= 90 ? "high" : detected.confidence >= 70 ? "medium" : "low";
+  const mode = { "live-python": "live, in this page", "live-script": "live, in this page", runner: "live, on this computer", batch: "hosted engine", unavailable: "needs the local runner" }[
+    runModeFor(detected.key)
+  ];
+  const how = withMethod ? ` via ${detected.method}` : "";
+  langDisplay.innerHTML = `<span class="lang-badge ${cls}">${displayName}</span> <span class="confidence">(${detected.confidence}%${how} · ${mode})</span>`;
 }
 
 function handleFileUpload(event) {
   const file = event.target.files[0];
   if (!file) return;
-
-  const filenameDisplay = document.getElementById('current-filename');
-  if (filenameDisplay) {
-    filenameDisplay.textContent = file.name;
-  }
-
+  $("current-filename").textContent = file.name;
   const reader = new FileReader();
   reader.onload = (e) => {
     const content = e.target.result;
-
-    if (editors.custom) {
-      const transaction = editors.custom.state.update({
-        changes: { from: 0, to: editors.custom.state.doc.length, insert: content }
-      });
-      editors.custom.dispatch(transaction);
-    }
-
-    const detected = detectLanguage(content, file.name);
-    currentDetectedLanguage = detected;
-
-    const langDisplay = document.getElementById('detected-language');
-    if (langDisplay) {
-      const displayName = getLanguageDisplayName(detected.key);
-      const confidenceClass = detected.confidence >= 90 ? 'high' : detected.confidence >= 70 ? 'medium' : 'low';
-      langDisplay.innerHTML = `<span class="lang-badge ${confidenceClass}">${displayName}</span> <span class="confidence">(${detected.confidence}% confidence via ${detected.method})</span>`;
-    }
-
-    updateCustomEditorHighlighting(detected.key);
+    editors.custom.dispatch({ changes: { from: 0, to: editors.custom.state.doc.length, insert: content } });
+    showDetected(detectLanguage(content, file.name), true);
   };
-
   reader.readAsText(file);
 }
 
-function updateCustomEditorHighlighting(langKey) {
-  const langExtension = {
-    'python': python(),
-    'java': java(),
-    'cpp': cpp(),
-    'c++': cpp(),
-    'c': cpp(),
-    'javascript': javascript(),
-    'typescript': javascript(),
-  }[langKey] || javascript();
-}
-
 function handleCodeChange() {
-  if (!editors.custom) return;
-
   const code = editors.custom.state.doc.toString();
-  const filename = document.getElementById('current-filename')?.textContent || '';
-
-  const detected = detectLanguage(code, filename);
-  currentDetectedLanguage = detected;
-
-  const langDisplay = document.getElementById('detected-language');
-  if (langDisplay) {
-    const displayName = getLanguageDisplayName(detected.key);
-    const confidenceClass = detected.confidence >= 90 ? 'high' : detected.confidence >= 70 ? 'medium' : 'low';
-    langDisplay.innerHTML = `<span class="lang-badge ${confidenceClass}">${displayName}</span> <span class="confidence">(${detected.confidence}%)</span>`;
-  }
+  const filename = $("current-filename")?.textContent || "";
+  showDetected(detectLanguage(code, filename === "No file selected" ? "" : filename), false);
 }
 
 function addCodeInteractivity() {
-  document.querySelectorAll('.cm-editor').forEach(editor => {
-    editor.addEventListener('click', () => {
-      editor.style.boxShadow = '0 0 40px rgba(0, 255, 0, 0.6), inset 0 0 20px rgba(0, 255, 0, 0.1)';
-      setTimeout(() => {
-        editor.style.boxShadow = '';
-      }, 300);
+  document.querySelectorAll(".cm-editor").forEach((editor) => {
+    editor.addEventListener("click", () => {
+      editor.style.boxShadow = "0 0 40px rgba(0, 255, 0, 0.6), inset 0 0 20px rgba(0, 255, 0, 0.1)";
+      setTimeout(() => (editor.style.boxShadow = ""), 300);
     });
   });
 }
 
+// ------------------------------------------------------- language popup
+
+function describeRunner() {
+  const status = $("runner-status");
+  const list = $("runner-language-list");
+  if (!runner) {
+    status.innerHTML =
+      "This page was not opened through the local runner, so these languages are off. " +
+      "Get the code and run <code>npm install</code>, then <code>npm run local</code>: it opens this same terminal with them switched on.";
+    list.innerHTML = languages.runner.map((l) => `<li><strong>${l.label}</strong> — reads ${l.input}</li>`).join("");
+    return;
+  }
+  const found = runner.languages.filter((l) => l.available);
+  const missing = runner.languages.filter((l) => !l.available).map((l) => l.label);
+  status.textContent = `The local runner is connected. Found on this computer: ${found.length} of ${runner.languages.length}.`;
+  list.innerHTML =
+    found.map((l) => `<li><strong>${l.label}</strong> — ${l.version}; reads ${l.input}</li>`).join("") +
+    (missing.length ? `<li>Not installed here: ${missing.join(", ")}</li>` : "");
+}
+
+function updateSupportedLine() {
+  const here = languages.live.map((l) => l.short).join(" · ");
+  const local = runner ? runner.languages.filter((l) => l.available).map((l) => l.label.split(" ")[0]) : [];
+  $("supported-langs").textContent = local.length ? `In this page: ${here}  |  On this computer: ${[...new Set(local)].join(" · ")}` : `In this page: ${here}`;
+}
+
+async function fillLanguagePopup() {
+  $("live-language-list").innerHTML = languages.live
+    .map((l) => `<li><strong>${l.label}</strong> — ${l.how}; reads ${l.input}</li>`)
+    .join("");
+  describeRunner();
+  const section = $("batch-section");
+  const status = $("batch-status");
+  const list = $("batch-language-list");
+  // A hosted engine is an optional extra for whoever deploys this site. With
+  // none configured the page does not mention it at all.
+  section.hidden = !batchConfigured;
+  if (!batchConfigured) return;
+  try {
+    const runtimes = await fetchRuntimes();
+    const names = [...new Set(runtimes.languages.map((r) => r.language))].sort();
+    status.textContent = `${names.length} languages reported by the engines right now (${runtimes.providers.join(", ")}):`;
+    list.innerHTML = `<li>${names.join(", ")}</li>`;
+  } catch (err) {
+    status.textContent = `The hosted engine did not answer (${err.message}).`;
+    list.innerHTML = "";
+  }
+}
+
+// --------------------------------------------------------------- startup
+
 function initializeApp() {
   initMatrix();
 
-  editors.python = createEditor(
-    document.getElementById('python-editor'),
-    pythonCode,
-    'python',
-    true
-  );
+  terminal = createTerminal($("output-display"));
+  turtle = createTurtleWindow({
+    root: $("turtle-window"),
+    canvas: $("turtle-canvas"),
+    title: $("turtle-title"),
+    closeButton: $("turtle-close"),
+    onClose: () => session.closeTurtleWindow(),
+  });
+  session = new LiveSession({ terminal, turtle, onStatus: setStatus });
 
-  editors.java = createEditor(
-    document.getElementById('java-editor'),
-    javaCode,
-    'java',
-    true
-  );
+  const cppSha = collectiveManifest.find((m) => m.export === "cppCode")?.sha256 ?? "";
+  terminal.write(CYAN("CODING TERMINAL COLLECTIVE\r\n"));
+  terminal.write(DIM(`Python, JavaScript and the C++ collective run live in your browser. Press EXECUTE to start.\r\n`));
+  terminal.write(DIM(`Embedded sources: python ${collectiveManifest[0]?.sha256 ?? "?"} · java ${collectiveManifest[1]?.sha256 ?? "?"} · cpp ${cppSha}\r\n`));
+  if (!session.available) {
+    terminal.write(YELLOW("Live input is unavailable: this page is not cross-origin isolated.\r\n"));
+  }
 
-  editors.cpp = createEditor(
-    document.getElementById('cpp-editor'),
-    cppCode,
-    'cpp',
-    true
-  );
-
+  editors.python = createEditor($("python-editor"), pythonCode, "python", true);
+  editors.java = createEditor($("java-editor"), javaCode, "java", true);
+  editors.cpp = createEditor($("cpp-editor"), cppCode, "cpp", true);
   editors.custom = createEditor(
-    document.getElementById('custom-editor'),
-    '# Write or upload your code here!\n# Supported: Python, JavaScript, Java, C++, and 40+ more!\n\nprint("Hello, World!")',
-    'python',
-    false
+    $("custom-editor"),
+    '# Write or upload your code here, in the language you wrote it in.\n# It runs as written and waits for you to type, like a real terminal.\n\nname = input("What is your name? ")\nprint(f"Hello, {name}!")\n',
+    "python",
+    false,
   );
 
-  document.querySelectorAll('.tab').forEach(tab => {
-    tab.addEventListener('click', () => {
+  document.querySelectorAll(".tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
       triggerShake(tab);
       switchTab(tab.dataset.tab);
     });
   });
 
-  document.getElementById('execute-btn').addEventListener('click', executeCode);
+  $("execute-btn").addEventListener("click", executeCode);
+  $("analyze-btn").addEventListener("click", runAnalysis);
 
-  document.getElementById('upload-btn').addEventListener('click', () => {
-    triggerShake(document.getElementById('upload-btn'));
-    document.getElementById('file-input').click();
+  $("upload-btn").addEventListener("click", () => {
+    triggerShake($("upload-btn"));
+    $("file-input").click();
+  });
+  $("file-input").addEventListener("change", handleFileUpload);
+  $("close-hexagon").addEventListener("click", hideHexagonMonitor);
+
+  $("clear-output-btn").addEventListener("click", () => {
+    terminal.clear();
+    batchQueue = [];
+    if (!session.running) setStatus("Standby");
+    updateInputPlaceholder();
   });
 
-  document.getElementById('file-input').addEventListener('change', handleFileUpload);
-
-  document.getElementById('close-hexagon').addEventListener('click', hideHexagonMonitor);
-
-  document.getElementById('clear-output-btn').addEventListener('click', () => {
-    outputHistory = '';
-    const outputEl = document.getElementById('output-display');
-    outputEl.textContent = 'Ready to execute code...';
-    document.getElementById('output-status').textContent = 'Standby';
-    document.getElementById('terminal-input').value = '';
-    sessionState = {
-      language: null,
-      challenge: null,
-      challengeName: null,
-      inputsNeeded: [],
-      inputsCollected: [],
-      step: 'menu'
-    };
+  $("info-btn").addEventListener("click", () => {
+    triggerShake($("info-btn"));
+    $("info-popup").classList.add("active");
+    fillLanguagePopup();
+  });
+  $("close-popup").addEventListener("click", () => $("info-popup").classList.remove("active"));
+  $("info-popup").addEventListener("click", (e) => {
+    if (e.target === $("info-popup")) $("info-popup").classList.remove("active");
   });
 
-  document.getElementById('info-btn').addEventListener('click', () => {
-    triggerShake(document.getElementById('info-btn'));
-    document.getElementById('info-popup').classList.add('active');
-  });
-
-  document.getElementById('close-popup').addEventListener('click', () => {
-    document.getElementById('info-popup').classList.remove('active');
-  });
-
-  document.getElementById('info-popup').addEventListener('click', (e) => {
-    if (e.target === document.getElementById('info-popup')) {
-      document.getElementById('info-popup').classList.remove('active');
-    }
-  });
-
-  document.getElementById('close-terminal').addEventListener('click', () => {
-    triggerShake(document.getElementById('close-terminal'));
-    const terminal = document.getElementById('triangle-terminal');
-    const overlay = document.getElementById('terminal-off-overlay');
-    terminal.classList.add('off');
+  $("close-terminal").addEventListener("click", () => {
+    triggerShake($("close-terminal"));
+    if (session.running) session.interrupt();
+    $("triangle-terminal").classList.add("off");
     hideHexagonMonitor();
-    setTimeout(() => {
-      overlay.classList.add('active');
-    }, 500);
+    setTimeout(() => $("terminal-off-overlay").classList.add("active"), 500);
   });
 
-  document.getElementById('power-on-btn').addEventListener('click', () => {
-    triggerShake(document.getElementById('power-on-btn'));
-    const terminal = document.getElementById('triangle-terminal');
-    const overlay = document.getElementById('terminal-off-overlay');
-    overlay.classList.remove('active');
-    setTimeout(() => {
-      terminal.classList.remove('off');
-    }, 100);
+  $("power-on-btn").addEventListener("click", () => {
+    triggerShake($("power-on-btn"));
+    $("terminal-off-overlay").classList.remove("active");
+    setTimeout(() => $("triangle-terminal").classList.remove("off"), 100);
   });
 
-  document.getElementById('footer-toggle').addEventListener('click', () => {
-    triggerShake(document.getElementById('footer-toggle'));
-    const footer = document.getElementById('footer');
-    footer.classList.toggle('collapsed');
+  $("footer-toggle").addEventListener("click", () => {
+    triggerShake($("footer-toggle"));
+    $("footer").classList.toggle("collapsed");
   });
 
-  document.getElementById('send-input-btn').addEventListener('click', () => {
-    triggerShake(document.getElementById('send-input-btn'));
-    handleUserInput();
+  $("send-input-btn").addEventListener("click", () => {
+    triggerShake($("send-input-btn"));
+    handleInputBox();
   });
-
-  document.getElementById('terminal-input').addEventListener('keypress', (e) => {
-    if (e.key === 'Enter') {
-      handleUserInput();
-    }
+  $("terminal-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") handleInputBox();
   });
 
   updateInputPlaceholder();
+  handleCodeChange();
+  updateSupportedLine();
   setTimeout(addCodeInteractivity, 500);
 
-  console.log('%c CODING TERMINAL COLLECTIVE', 'color: #0ff; font-size: 20px; font-weight: bold;');
+  // The local runner answers only when it served this page. Until it does (and
+  // on the hosted site, where it never will) the page offers what runs here.
+  const runnerReady = connectRunner().then((found) => {
+    runner = found;
+    if (runner) {
+      const names = runner.languages.filter((l) => l.available).map((l) => l.label.split(" ")[0]);
+      terminal.write(DIM(`Local runner connected: ${[...new Set(names)].join(", ")} run on this computer with live input.\r\n`));
+    }
+    updateSupportedLine();
+    handleCodeChange();
+    return Boolean(runner);
+  });
+
+  // A read-only window into the terminal, for the end-to-end tests and for
+  // anyone debugging in the console. It cannot run or change anything.
+  window.__tcc = Object.freeze({
+    readTerminal: () => terminal.readAll(),
+    isolated: session.available,
+    status: () => $("output-status").textContent,
+    runnerReady,
+  });
+
+  console.log("%c CODING TERMINAL COLLECTIVE", "color: #0ff; font-size: 20px; font-weight: bold;");
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initializeApp);
-} else {
-  initializeApp();
-}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initializeApp);
+else initializeApp();

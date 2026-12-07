@@ -1,3 +1,4 @@
+
 * {
   margin: 0;
   padding: 0;
@@ -1314,3 +1315,189 @@ body {
   gap: 5px;
   flex-wrap: wrap;
 }
+
+
+
+/* ===================================================================
+   2026 rebuild: live terminal, ANALYZE, turtle window, provenance.
+   Everything above this line is the original stylesheet, unchanged.
+   =================================================================== */
+
+/* xterm.js lives where the <pre> used to. It scrolls itself, so the host
+   must not, and it needs a definite size to measure rows and columns. */
+#output-display.xterm-host {
+  padding: 10px 12px;
+  overflow: hidden;
+  white-space: normal;
+  text-shadow: none;
+  background: #000;
+}
+
+#output-display.xterm-host .xterm {
+  height: 100%;
+}
+
+#output-display.xterm-host .xterm-viewport::-webkit-scrollbar {
+  width: 10px;
+}
+
+#output-display.xterm-host .xterm-viewport::-webkit-scrollbar-thumb {
+  background: #0ff;
+  border-radius: 5px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.analyze-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 15px 22px;
+  background: linear-gradient(135deg, #001a33 0%, #003366 50%, #001a33 100%);
+  border: 2px solid #0ff;
+  border-radius: 8px;
+  color: #0ff;
+  font-size: 15px;
+  font-weight: bold;
+  letter-spacing: 2px;
+  cursor: pointer;
+  text-shadow: 0 0 10px #0ff;
+  transition: all 0.3s ease;
+}
+
+.analyze-btn:hover:not(:disabled) {
+  box-shadow: 0 0 25px rgba(0, 255, 255, 0.6), inset 0 0 12px rgba(0, 255, 255, 0.25);
+  transform: scale(1.05);
+}
+
+.analyze-btn:disabled,
+.execute-btn:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.execute-btn.running {
+  background: linear-gradient(135deg, #330000 0%, #660000 50%, #330000 100%);
+  border-color: #ff4444;
+  color: #ff6666;
+  text-shadow: 0 0 10px #ff4444;
+}
+
+/* The turtle window floats above everything, like the Tk window it replaces. */
+.turtle-window {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0.92);
+  z-index: 3000;
+  background: #001a1a;
+  border: 2px solid #0ff;
+  border-radius: 6px;
+  box-shadow: 0 0 40px rgba(0, 255, 255, 0.5);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  max-width: calc(100vw - 32px);
+}
+
+.turtle-window.active {
+  opacity: 1;
+  pointer-events: all;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.turtle-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 12px;
+  color: #0ff;
+  font-family: 'Courier New', monospace;
+  font-size: 13px;
+  letter-spacing: 1px;
+  border-bottom: 1px solid rgba(0, 255, 255, 0.4);
+}
+
+.turtle-close {
+  padding: 4px 12px;
+  background: rgba(255, 68, 68, 0.15);
+  border: 1px solid #ff4444;
+  border-radius: 4px;
+  color: #ff6666;
+  font-weight: bold;
+  font-size: 11px;
+  letter-spacing: 1px;
+  cursor: pointer;
+}
+
+.turtle-close:hover {
+  background: rgba(255, 68, 68, 0.3);
+}
+
+#turtle-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.info-popup-content h3 {
+  margin: 18px 0 6px;
+  color: #0ff;
+  letter-spacing: 2px;
+  font-size: 15px;
+}
+
+.info-popup-content code {
+  color: #0f0;
+}
+
+.footer-content .provenance {
+  margin-top: 8px;
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+@media (max-width: 720px) {
+  .header-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .analyze-btn,
+  .execute-btn {
+    padding: 10px 16px;
+    font-size: 14px;
+  }
+
+  .hexagon-inner {
+    padding: 30px 28px;
+  }
+}
+
+/* The Keystone mark: this terminal is one of Keystone's free programs. */
+.keystone-mark {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px 0;
+  padding: 2px 8px 2px 4px;
+  border: 1px solid rgba(106, 176, 64, 0.55);
+  border-radius: 4px;
+  color: #a9d18e;
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-decoration: none;
+  text-transform: uppercase;
+  vertical-align: middle;
+  background: rgba(26, 27, 35, 0.6);
+}
+.keystone-mark img { display: block; height: 25px; width: auto; }
+.keystone-mark:hover,
+.keystone-mark:focus-visible { border-color: #7ec950; color: #d4f0c0; outline: none; box-shadow: 0 0 8px rgba(126, 201, 80, 0.5); }
+@media (max-width: 640px) { .keystone-mark span { display: none; } }

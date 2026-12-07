@@ -1,0 +1,7 @@
+{
+  "source": "collectives/garcia_cpp_collective.cpp",
+  "source_sha256": "d126bb6b1648f3f6b19c77ed169c13644e394c7e67ac8bcb96bc5c988206214b",
+  "output": "public/wasm/cpp_collective.wasm",
+  "output_sha256": "64eaccc677c6c130465b5286a904ada61234d3c96314167bc81733e923499c11",
+  "compiler": "zig 0.17.1 c++ -target wasm32-wasi -Os -std=c++17 -fno-exceptions -s"
+}

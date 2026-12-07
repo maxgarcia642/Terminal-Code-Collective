@@ -1,0 +1,275 @@
+/**
+ * languages.mjs — what the local runner can run, and how.
+ *
+ * Every entry names the real compiler or interpreter for a language. A program
+ * is written to a temporary folder byte for byte and started the way its
+ * language is normally started; its standard input stays open, so input(),
+ * Scanner, cin and read_line wait for the viewer to type.
+ *
+ * Not listed: PowerShell. Run through pipes, Read-Host does not print its
+ * prompt, and showing a prompt and then waiting is the point of this runner.
+ * Not listed: bash. On Windows it is WSL's, which needs a Linux distribution
+ * installed, and `read -p` has the same trouble with its prompt as Read-Host.
+ *
+ * SQL runs in PostgreSQL compiled to WebAssembly (PGlite, a dependency of this
+ * project, so nothing else is installed): sql-run.mjs reads input the way psql
+ * does, with \prompt, and has pgTAP for tests.
+ *
+ * Only languages that the test suite actually exercises are listed
+ * (tests/runner/languages.test.mjs runs a program with typed input in each one
+ * that is installed). A toolchain that is not installed is reported as missing,
+ * never guessed at.
+ */
+
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = fileURLToPath(new URL(".", import.meta.url));
+const UNBUFFER = join(HERE, "unbuffer.c");
+const SQL_RUN = join(HERE, "sql-run.mjs");
+const WINDOWS = process.platform === "win32";
+const EXE = WINDOWS ? "program.exe" : "program";
+
+// See node-stdin.cjs: on Windows it lets a Node program end by itself while its
+// input pipe is still open, as it would in a terminal.
+const NODE_PRELOAD = WINDOWS ? ["--require", join(HERE, "node-stdin.cjs")] : [];
+
+function probe(command, args) {
+  try {
+    const r = spawnSync(command, args, { encoding: "utf8", windowsHide: true, timeout: 15000 });
+    if (r.status !== 0) return null;
+    return (r.stdout || r.stderr || "").trim().split(/\r?\n/)[0] || "";
+  } catch {
+    return null;
+  }
+}
+
+function firstWorking(candidates) {
+  for (const [command, ...args] of candidates) {
+    const version = probe(command, args);
+    if (version !== null) return { command, version };
+  }
+  return null;
+}
+
+/** Visual Studio's environment script, found through vswhere; null when absent. */
+function findVcvars() {
+  if (!WINDOWS) return null;
+  const vswhere = join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Microsoft Visual Studio", "Installer", "vswhere.exe");
+  if (!existsSync(vswhere)) return null;
+  const r = spawnSync(
+    vswhere,
+    ["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
+    { encoding: "utf8", windowsHide: true },
+  );
+  const base = (r.stdout ?? "").trim().split(/\r?\n/)[0];
+  if (!base) return null;
+  const vcvars = join(base, "VC", "Auxiliary", "Build", "vcvars64.bat");
+  return existsSync(vcvars) ? { vcvars, base } : null;
+}
+
+/** The installed version of a package of this project, or null when it is not installed. */
+function packageVersion(...name) {
+  try {
+    return JSON.parse(readFileSync(join(HERE, "..", "node_modules", ...name, "package.json"), "utf8")).version ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function nodeMajorMinor(command) {
+  const v = probe(command, ["--version"]);
+  const m = v && /^v(\d+)\.(\d+)/.exec(v);
+  return m ? { version: v, major: Number(m[1]), minor: Number(m[2]) } : null;
+}
+
+/** Find a C or C++ compiler. `cxx` picks the C++ driver. */
+function detectNative(cxx) {
+  const gnu = firstWorking(cxx ? [["g++", "--version"], ["clang++", "--version"]] : [["gcc", "--version"], ["clang", "--version"]]);
+  if (gnu) return { kind: "gnu", ...gnu };
+  const vs = findVcvars();
+  if (vs) return { kind: "msvc", command: "cl", vcvars: vs.vcvars, version: `MSVC (${vs.base.split(/[\\/]/).slice(-2).join(" ")})` };
+  return null;
+}
+
+function nativePlan(tool, source, cxx) {
+  if (tool.kind === "gnu") {
+    return {
+      compile: {
+        command: tool.command,
+        args: [...(cxx ? ["-std=c++17"] : ["-std=c17"]), "-O1", "-o", EXE, source, ...(cxx ? ["-x", "c++", UNBUFFER] : [UNBUFFER]), ...(cxx ? [] : ["-lm"])],
+      },
+      run: { command: `./${EXE}`, args: [], local: true },
+    };
+  }
+  // MSVC: the environment script and the compiler run from one generated .cmd.
+  // _USE_MATH_DEFINES gives M_PI, which the GNU and LLVM libraries define
+  // without being asked; it is a command-line switch, not an edit.
+  const flags = cxx ? "/EHsc /std:c++17 /TP" : "/TC";
+  return {
+    script: {
+      name: "build.cmd",
+      text: [
+        "@echo off",
+        `call "${tool.vcvars}" >nul`,
+        "if errorlevel 1 exit /b 1",
+        `cl /nologo ${flags} /D_USE_MATH_DEFINES /Fe:${EXE} "${source}" "${UNBUFFER}"`,
+      ].join("\r\n"),
+    },
+    compile: { command: process.env.ComSpec || "cmd.exe", args: ["/d", "/c", "build.cmd"] },
+    run: { command: EXE, args: [], local: true },
+  };
+}
+
+/**
+ * The table. `detect()` returns { version, ...tool } or null. `plan(tool)`
+ * returns { file, compile?, script?, run, env? }.
+ */
+export const LANGUAGES = [
+  {
+    id: "python",
+    label: "Python",
+    extensions: ["py"],
+    input: "input()",
+    detect: () => firstWorking(WINDOWS ? [["python", "--version"], ["python3", "--version"]] : [["python3", "--version"], ["python", "--version"]]),
+    plan: (tool) => ({
+      file: "main.py",
+      run: { command: tool.command, args: ["-u", "main.py"] },
+      env: { PYTHONUNBUFFERED: "1", PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" },
+    }),
+  },
+  {
+    id: "javascript",
+    label: "JavaScript (Node.js)",
+    extensions: ["js", "mjs", "cjs"],
+    input: "readline",
+    detect: () => {
+      const v = nodeMajorMinor(process.execPath);
+      return v ? { command: process.execPath, version: `Node.js ${v.version}` } : null;
+    },
+    plan: (tool) => ({ file: "main.js", run: { command: tool.command, args: [...NODE_PRELOAD, "main.js"] } }),
+  },
+  {
+    id: "typescript",
+    label: "TypeScript (Node.js type stripping)",
+    extensions: ["ts", "mts"],
+    input: "readline",
+    detect: () => {
+      const v = nodeMajorMinor(process.execPath);
+      // Node runs .ts files directly, erasing the types, from 23.6.
+      if (!v || v.major < 23 || (v.major === 23 && v.minor < 6)) return null;
+      return { command: process.execPath, version: `Node.js ${v.version}` };
+    },
+    plan: (tool) => ({ file: "main.ts", run: { command: tool.command, args: ["--no-warnings", ...NODE_PRELOAD, "main.ts"] } }),
+  },
+  {
+    id: "java",
+    label: "Java",
+    extensions: ["java"],
+    input: "Scanner(System.in)",
+    detect: () => {
+      const javac = firstWorking([["javac", "-version"]]);
+      const java = firstWorking([["java", "-version"]]);
+      return javac && java ? { command: "java", javac: "javac", version: javac.version } : null;
+    },
+    // Compile, then run the class that declares main. The file takes the name of
+    // the public class, as javac requires; with no public class it is Main.java.
+    plan: (tool, code) => {
+      const publicClass = /^\s*public\s+(?:final\s+|abstract\s+)*class\s+([A-Za-z_$][\w$]*)/m.exec(code)?.[1];
+      const mainClass =
+        /class\s+([A-Za-z_$][\w$]*)[^{]*\{(?:(?!\bclass\s)[\s\S])*?\bstatic\s+void\s+main\s*\(/.exec(code)?.[1] ?? publicClass ?? "Main";
+      const file = `${publicClass ?? "Main"}.java`;
+      return {
+        file,
+        compile: { command: tool.javac, args: ["-encoding", "UTF-8", "-d", ".", file] },
+        run: { command: tool.command, args: ["-Dfile.encoding=UTF-8", "-cp", ".", mainClass] },
+      };
+    },
+  },
+  {
+    id: "c",
+    label: "C",
+    extensions: ["c"],
+    input: "scanf / fgets",
+    detect: () => detectNative(false),
+    plan: (tool) => ({ file: "main.c", ...nativePlan(tool, "main.c", false) }),
+  },
+  {
+    id: "cpp",
+    label: "C++",
+    extensions: ["cpp", "cc", "cxx"],
+    input: "cin",
+    detect: () => detectNative(true),
+    plan: (tool) => ({ file: "main.cpp", ...nativePlan(tool, "main.cpp", true) }),
+  },
+  {
+    id: "rust",
+    label: "Rust",
+    extensions: ["rs"],
+    input: "stdin().read_line",
+    detect: () => firstWorking([["rustc", "--version"]]),
+    plan: (tool) => ({
+      file: "main.rs",
+      compile: { command: tool.command, args: ["--edition", "2021", "-o", EXE, "main.rs"] },
+      run: { command: WINDOWS ? EXE : `./${EXE}`, args: [], local: true },
+    }),
+  },
+  {
+    id: "sql",
+    label: "SQL (PostgreSQL in PGlite)",
+    extensions: ["sql"],
+    input: "\\prompt 'text' name, then :'name'",
+    detect: () => {
+      const pglite = packageVersion("@electric-sql", "pglite");
+      const pgtap = packageVersion("@electric-sql", "pglite-pgtap");
+      if (!pglite || !pgtap || !existsSync(SQL_RUN)) return null;
+      return { command: process.execPath, version: `PGlite ${pglite} with pgTAP (PostgreSQL in WebAssembly)` };
+    },
+    plan: (tool) => ({ file: "main.sql", run: { command: tool.command, args: [...NODE_PRELOAD, SQL_RUN, "main.sql"] } }),
+  },
+];
+
+const ALIASES = {
+  "c++": "cpp",
+  js: "javascript",
+  node: "javascript",
+  ts: "typescript",
+  py: "python",
+  rs: "rust",
+  postgres: "sql",
+  postgresql: "sql",
+  psql: "sql",
+  pgsql: "sql",
+};
+
+export function normalizeLanguage(name) {
+  const key = String(name ?? "").toLowerCase();
+  return ALIASES[key] ?? key;
+}
+
+/** Probe every toolchain once. Returns a Map of id -> { language, tool }. */
+export function detectAll() {
+  const found = new Map();
+  for (const language of LANGUAGES) {
+    const tool = language.detect();
+    if (tool) found.set(language.id, { language, tool });
+  }
+  return found;
+}
+
+export function describe(found) {
+  return LANGUAGES.map((language) => {
+    const hit = found.get(language.id);
+    return {
+      id: language.id,
+      label: language.label,
+      extensions: language.extensions,
+      input: language.input,
+      available: Boolean(hit),
+      version: hit ? hit.tool.version : null,
+      compiled: hit ? Boolean(language.plan(hit.tool, "").compile) : null,
+    };
+  });
+}

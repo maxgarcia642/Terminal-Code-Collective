@@ -1,214 +1,343 @@
-# 🖥️ Coding Terminal Collective - Matrix Edition
+# Terminal-Code-Collective
 
-A **modern web-based code execution platform** that brings together my programming journey from high school to college, revamped with cutting-edge web technologies and a stunning Matrix-inspired interface.
+A Matrix-themed browser terminal that runs Maximiliano Garcia's Python, Java
+and C++ coursework, and code you paste or upload. Python and the C++ collective
+run **live in your browser**: the program waits for you to type, Ctrl+C
+interrupts it, and nothing is sent to a server. Java, C, C++, Rust and
+TypeScript run the same way through a small runner on your own computer. No generative AI is used
+anywhere on the site.
 
-## 🎓 The Story Behind This Project
+- First version (2026, generated with Bolt), preserved:
+  <https://garciacode-terminalcollective.bolt.host/>
+- The programs it runs: `Original-School-Coding`
+- Companion write-up: *Before the Assistant* (`Garcia_Before_the_Assistant.docx`)
 
-During my educational journey through computer science, I created dozens of programming projects across different languages and courses:
-- **Python** - High School Computer Science
-- **Java** - AP Computer Science
-- **C++** - College Programming Foundations I
+**Part of Keystone, and a program of its own.** Keystone lists this terminal
+among its programs as *Terminal Matrix*. Keystone's Workshop works through its
+workspace mode, and Keystone's chat may run a program here for a model on this
+computer, after you have read the program and said yes (see "Running programs
+for another page" below). This repository keeps its own version (`VERSION`),
+tests and releases, and runs without Keystone: nothing in it needs Keystone.
 
-Years later, I decided to revamp and showcase these projects in a way that honors the learning journey while demonstrating modern full-stack development skills. This platform doesn't just preserve old code - it transforms them into an interactive, visually stunning experience that anyone can explore.
+## How this README is written
 
-## ✨ What Makes This Special
+The first version's README described a three-engine failover router that the
+code did not contain, called a keyword-scoring language detector "AI-powered",
+and advertised 100+ languages while nineteen versions were hard-coded. So this
+file follows one rule: **every claim names the file that implements it, or the
+test that checks it.** Anything not built is marked `PLANNED`.
 
-### 🎯 A Living Portfolio
-Instead of letting educational projects collect dust in old folders, I've created a **unified execution environment** where anyone can:
-- Run my original high school and college projects
-- See 27 Python challenges, 17 Java projects, and 3 C++ applications
-- Upload and execute their own code in **100+ programming languages**
-- Experience everything through a cyberpunk Matrix-themed interface
+## What runs where
 
-### 🚀 Modern Tech Stack
-This isn't just a simple code runner - it's a demonstration of:
-- **Vite** - Lightning-fast build tooling
-- **CodeMirror 6** - Advanced code editing with syntax highlighting
-- **Supabase Edge Functions** - Serverless code execution
-- **Multi-API Smart Routing** - Automatic fallback between Piston API, Judge0, and Glot.io
-- **Advanced Language Detection** - AI-powered detection for 100+ languages
-- **Canvas Animations** - Custom Matrix rain effect with dynamic keywords
+Every program runs as it was written and takes its input the normal way for its
+language: you press EXECUTE and type when the program asks. Nothing is queued
+up front and nothing in the source is replaced.
 
-### 🎨 Interactive Experience
-- **Matrix Rain Background** - Falling code with horizontal scrolling keywords
-- **Hexagon Output Terminal** - Futuristic animated display
-- **Spark Effects** - Visual feedback on code execution
-- **Terminal Power States** - Turn the interface on/off
-- **Responsive Design** - Works seamlessly on mobile and desktop
+| Program | Where it runs | Reads input with | Implemented in |
+|---|---|---|---|
+| Python collective (27 challenges), pasted or uploaded Python | this page, Pyodide 314 (CPython 3.14) | `input()` | `src/live/python.worker.js` |
+| JavaScript | this page, the browser's own engine in a worker | `prompt()`, Node's `readline`, `process.stdin` | `src/live/js.worker.js` |
+| C++ collective (2 tools) | this page, WebAssembly | `cin` | `src/live/wasi.worker.js`, `public/wasm/` |
+| Brainfuck | this page | `,` | `src/live/js.worker.js` |
+| Java collective (17 projects), and your own Java, C, C++, Rust, TypeScript | your computer, through the local runner | `Scanner`, `scanf`, `cin`, `read_line`, `readline` | `runner/`, `src/live/runner.js` |
+| SQL: PostgreSQL in WebAssembly (PGlite), with pgTAP | your computer, through the local runner; the database lives in memory for one run | `\prompt 'text' name`, then `:'name'`, as in psql | `runner/sql-run.mjs` |
 
-## 🛠️ Technical Features
+**In this page** means the program runs inside the browser and nothing is sent
+anywhere. `input()`, `prompt()` and `cin >>` block until you press Enter. Ctrl+C
+raises `KeyboardInterrupt` in Python, so the 2018 stopwatch's own handler runs.
+The story game's narration is paced one character at a time, as written. The
+turtle clock draws in a window that CLOSE dismisses, returning to the menu.
 
-### Code Execution Engine
-- **Edge Function Primary** - Supabase serverless functions for fast execution
-- **Fallback System** - Automatic retry with Piston API if edge function fails
-- **Batch Input Model** - Intelligent stdin handling for interactive programs
-- **Multi-API Support** - 100+ languages through distributed execution providers
-
-### Language Support
-**Popular Languages:** Python, JavaScript, TypeScript, Java, C, C++, C#, Go, Rust, Ruby, PHP, Swift, Kotlin, Scala, R, Perl, Lua, Bash, Haskell, Elixir, Clojure, F#, Dart, Julia, Nim, Crystal, OCaml, Pascal, Fortran, COBOL
-
-**Esoteric Languages:** Brainfuck, LOLCODE, Rockstar, Befunge-93, Cow, Emojicode, Vyxal
-
-### Smart Language Detection
-The platform automatically detects your code's language using:
-1. File extension analysis
-2. Shebang line detection
-3. Syntax pattern matching
-4. Keyword frequency analysis
-5. Confidence scoring system
-
-### Educational Projects Included
-
-#### Python Projects (27 Challenges)
-From basic I/O to complex algorithms including password validators, temperature converters, story games, quadratic solvers, and prime number checkers.
-
-#### Java Projects (17 Programs)
-Real-world applications like weight converters, Connect Four game, GPS distance calculator, tuition calculator, and SSN validator.
-
-#### C++ Projects (3 Applications)
-Advanced programs including a bike race calculator, e-commerce shop simulator, and scientific calculator with multiple modes.
-
-## 🚀 Getting Started
-
-### Prerequisites
-- Node.js 18+
-- npm or yarn
-
-### Installation
+**Through the local runner** means a real compiler or interpreter on your own
+machine, connected to the same terminal. A browser cannot compile Java or C, so
+those languages need it:
 
 ```bash
-# Clone the repository
-git clone https://github.com/yourusername/coding-terminal-collective.git
-
-# Navigate to the project
-cd coding-terminal-collective
-
-# Install dependencies
 npm install
-
-# Start the development server
-npm run dev
-
-# Build for production
-npm run build
+npm run local      # builds the site, then serves it with the runner on http://127.0.0.1:8787
 ```
 
-### Environment Setup
+The runner lists what it found at start-up and the Language Info panel shows the
+same list. On the hosted site, where there is no runner, the Java tab says so
+and gives these two commands instead of failing.
 
-The project uses Supabase for code execution. Create a `.env` file:
+What the runner adds to a program, and why (the source itself is compiled or
+interpreted byte for byte, `runner/sessions.mjs`):
 
-```env
-VITE_SUPABASE_URL=your_supabase_url
-VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
+- C and C++ are linked with `runner/unbuffer.c`, one extra file that turns off
+  stdio buffering. Without it a program attached to a pipe holds its prompts
+  back until 4 KB have piled up.
+- MSVC is passed `/D_USE_MATH_DEFINES`, so `M_PI` exists as it does with GCC.
+- On Windows, Node programs are started with `--require runner/node-stdin.cjs`,
+  so a script ends when it is finished instead of waiting for Ctrl+D.
+
+**The runner is not a sandbox.** A program it starts has your user rights, as it
+would from your own terminal. What it guards is the door: it listens on
+127.0.0.1 only and refuses every request that does not come from the page it
+served, carrying the token generated for that launch (`runner/server.mjs`,
+checked by `tests/unit/runner.test.js`).
+
+A hosted engine (`supabase/functions/`, `backend/`) is still in the repository
+for anyone who deploys the site with their own Piston or Judge0. It cannot wait
+for typing, so it is off unless configured, and the page only mentions it then.
+## Run it
+
+```bash
+npm install
+npm run dev        # http://localhost:5173, cross-origin isolated
 ```
 
-## 🎮 How to Use
+`npm install` is followed by `npm run setup:assets` automatically on `dev` and
+`build`: it copies Pyodide into `public/pyodide/` and downloads the three
+wheels ANALYZE needs into `public/wheels/`, checking each against a pinned
+SHA-256 (`scripts/copy-pyodide.mjs`, `scripts/fetch-wheels.mjs`).
 
-### Running Educational Projects
-1. Select a tab (Python, Java, or C++)
-2. Click **EXECUTE** to see the project menu
-3. Enter a challenge number
-4. Follow the prompts to provide inputs
-5. Watch your results appear in the hexagon terminal
+### Deploy to Vercel
 
-### Running Custom Code
-1. Switch to **"Upload Your Code"** tab
-2. Click **Upload File** or paste code directly
-3. The system auto-detects your language
-4. Click **EXECUTE** to run
-5. Provide inputs in the terminal as needed
-
-## 🏗️ Project Structure
+Import the repository. `vercel.json` sets the build, the output folder, and the
+two headers live mode depends on:
 
 ```
-coding-terminal-collective/
-├── src/
-│   ├── main.js           # Main application logic & event handlers
-│   ├── matrix.js         # Matrix rain animation engine
-│   ├── languageDetector.js  # Multi-language detection system
-│   ├── codeData.js       # Educational project source code
-│   └── style.css         # Matrix-themed styling
-├── supabase/
-│   └── functions/
-│       └── code-executor/    # Edge function for code execution
-├── index.html            # Main HTML structure
-└── package.json          # Dependencies & scripts
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
 ```
 
-## 🎨 Design Philosophy
+Without them the browser withholds `SharedArrayBuffer`, input cannot block,
+and the page says so instead of failing quietly. For batch languages, set
+`VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (see `.env.example`).
 
-The Matrix theme wasn't chosen randomly - it represents:
-- **Code as Reality** - In The Matrix, code defines everything. Here, code execution is the core reality.
-- **Green Terminal Aesthetic** - A nostalgic nod to classic computing and hacker culture
-- **Cyberpunk Learning** - Making computer science education visually engaging
-- **Technical Elegance** - Proving that educational projects can be both functional and beautiful
+## Workspace mode
 
-## 🔧 Technical Challenges Solved
+Off unless you start the runner with a workspaces file. It lets one other
+program on this computer work in a folder you name: read its files, make one
+exact edit, run a check you listed, and undo. Keystone's Workshop uses it as
+its hands; the page of this site does not use it at all.
 
-### 1. Multi-Language Execution
-Built a smart routing system that attempts edge function execution first, then falls back to Piston API, ensuring high availability.
+```bash
+node runner/server.mjs --workspaces workspaces.json --allow-origin http://localhost:4173
+```
 
-### 2. Interactive Input Handling
-Developed a batch input collection system that works with remote execution APIs that don't support real-time stdin.
+It prints a **pairing code**. Type it into the program you want to let in. The
+code is this launch's token: it is never written anywhere else, and a new one
+is made at every start.
 
-### 3. Language Detection Accuracy
-Created a multi-strategy detection algorithm achieving 90%+ accuracy across 100+ languages using syntax patterns, file extensions, and keyword analysis.
+The workspaces file belongs **outside** every workspace, so that nothing
+working inside one can widen its own permissions:
 
-### 4. Performance Optimization
-Implemented CodeMirror 6 with lazy loading, canvas-based animations with requestAnimationFrame, and optimized re-renders.
+```json
+{
+  "workspaces": [
+    {
+      "name": "keystone-copy",
+      "root": "C:/work/keystone-copy",
+      "checks": {
+        "typecheck": { "title": "TypeScript types", "cwd": "app", "command": "npx", "args": ["tsc", "-b"], "timeoutSeconds": 900 },
+        "unit": {
+          "title": "One unit test file", "cwd": "app", "command": "npx", "args": ["vitest", "run", "{path}"],
+          "pathMustMatch": "^src/[A-Za-z0-9_./-]+\\.test\\.tsx?$", "timeoutSeconds": 900
+        }
+      }
+    }
+  ]
+}
+```
 
-### 5. Responsive Matrix Effects
-Built a canvas-based animation system that scales efficiently across devices while maintaining 60fps performance.
+| It will | It will not |
+|---|---|
+| List a folder, read up to 400 lines of a text file at a time, search text files for a piece of text | Read, list, search or write `.git`, `node_modules`, `target`, `dist`, files named `.env*`, or key files (`*.pem`, `*.key`, `*.pfx`, `id_rsa*`) |
+| Replace a piece of text that occurs **exactly once** in a file (the file's own line endings are kept), or create a new file | Guess: text that is missing or occurs twice is turned down with the count, and the file is not touched |
+| Run a check from the file above, with `{path}` replaced by a path that matches `pathMustMatch`, uses only letters, digits and `_ . / -`, and names a file that exists | Run anything that arrives in a request. A command and its arguments are single plain words; there is no shell |
+| Undo the last edit of a file, or every edit since it started; show `git diff` when the folder is a git checkout | Touch a file it did not edit, commit, push, or leave the folder: paths are checked as written and again after links are followed |
 
-## 🌟 Future Enhancements
+Who may call `/work`: the same rules as `/exec` (this loopback address, this
+launch's token, JSON, 1 MB), and in addition each origin you name with
+`--allow-origin`, which then gets cross-origin headers for exactly that origin.
+`/exec` gains nothing from the flag.
 
-- [ ] Code collaboration features
-- [ ] Project sharing via unique URLs
-- [ ] Execution history and saved sessions
-- [ ] AI-powered code suggestions
-- [ ] More educational project categories
-- [ ] Execution time and memory tracking
-- [ ] Custom theme support
-- [ ] Code snippet library
+**A check runs the workspace's own code with your user rights.** Whoever may
+edit a file and then run a check can therefore run anything. Use a copy, and
+let the calling program show you each edit first.
 
-## 📊 Stats
+**One level only.** Every check is started with `KEYSTONE_WORKSHOP_DEPTH=1`. A
+runner that finds that variable already set to 1 or more refuses workspace
+mode, and a Keystone built or served by a check does not open its Workshop. A
+copy that is being worked on cannot start working on a copy of its own.
 
-- **100+** Programming languages supported
-- **47** Educational projects included
-- **3** Years of coursework represented
-- **3** API providers for execution
-- **6** Custom canvas animations
-- **1000+** Lines of carefully crafted code
+Set `TCC_GIT` to the full path of `git` if it is not on your `PATH`; without
+git the diff is empty and everything else works.
 
-## 🤝 Contributing
+### Connectors (MCP servers)
 
-This is a personal portfolio project, but feedback and suggestions are welcome! Feel free to:
-- Open issues for bugs
-- Suggest new features
-- Share your own educational coding projects
-- Fork and adapt for your own portfolio
+The same workspaces file may list Model Context Protocol servers, whose tools
+the Workshop's planner may then ask for. The runner starts a server on first
+use and talks to it over its standard input and output (`runner/connectors.mjs`):
 
-## 📝 License
+```json
+{
+  "workspaces": [ ... ],
+  "mcpServers": {
+    "notes": {
+      "title": "Project notes",
+      "command": "node",
+      "args": ["C:/tools/notes-mcp/server.mjs"],
+      "tools": ["search_notes", "read_note"],
+      "timeoutSeconds": 60,
+      "passEnv": ["NOTES_TOKEN"],
+      "env": { "NOTES_LANGUAGE": "en" }
+    }
+  }
+}
+```
 
-This project is open source and available under the MIT License.
+| It will | It will not |
+|---|---|
+| Start a server the file lists, with the command and arguments the file gives, when Keystone first asks for its tools | Start anything named in a request, or a server whose program, folder or file arguments lie inside a workspace (the team could change it, then call it) |
+| Offer the tools the file lists **by name** (`tools` is required) | Offer a tool the server adds later; offer a listed tool whose description or arguments changed after it was first listed (withheld until the runner restarts) |
+| Check arguments against the tool's own schema (names, types, required ones), up to 16 KB | Pass arguments that do not fit, without the server seeing them |
+| Return text, cut at 24,000 characters, and name what it left out (pictures, audio) | Answer a server's questions: no sampling, no roots, no elicitation (a ping is answered) |
+| Give the server `KEYSTONE_WORKSHOP_DEPTH` one higher, the variables named in `passEnv`, and the plain values in `env` | Give it the runner's other environment, where tokens and keys live |
+| Stop waiting after `timeoutSeconds` (60 unless set, at most 600) and tell the server so; run one call at a time per server; restart a server that died on its next use | Keep a message larger than 4 MB: the server is stopped instead |
 
-## 🔗 Connect
+`GET /work/tools` lists every server's tools (starting the servers);
+`POST /work/tools/call` with `{"server", "tool", "arguments"}` makes one call.
+Both are under the `/work` rules above. `/work/info` names the servers without
+starting them.
 
-Created by **Maximiliano Garcia**
+**A connector's server runs with your user rights and may reach the
+internet.** Keystone offers no connector tool while its Offline mode is on,
+asks you before every call, and gives the planner what a tool returns as
+data, not as instructions. Prefer an installed server to `npx -y`, which
+downloads code at every start. Put secrets in the runner's environment and
+name them in `passEnv`; never in the file.
 
-- Portfolio: [maxgarcia642.github.io](https://maxgarcia642.github.io/)
-- LinkedIn: [Maximiliano Garcia](https://www.linkedin.com/in/maximiliano-garcia642/)
+## Running programs for another page (`--allow-exec-origin`)
 
-## 🙏 Acknowledgments
+Off unless you name the page. Keystone's chat uses it, so that a model on this
+computer can run a short program here and read what it printed:
 
-- My computer science teachers who assigned these original projects
-- The Matrix movie for the aesthetic inspiration
-- CodeMirror team for the excellent editor
-- Piston API for free code execution
-- Supabase for serverless infrastructure
+```bash
+node runner/server.mjs --allow-exec-origin http://localhost:4173
+```
 
----
+The runner prints a **pairing code**, as in workspace mode; type it into
+Keystone (Keystone Programs, under Terminal Matrix). That origin may then call
+`/exec` the way this site's own page does: `GET /exec/languages`,
+`POST /exec/run` with `{"language", "code"}`, then the run's `events`,
+`stdin`, `eof` and `kill`. It gets cross-origin headers for exactly that origin
+and still needs this launch's token, the loopback Host and JSON; every other
+origin is refused as before (`tests/unit/execorigin.test.js`). `--allow-origin`
+does not open `/exec`, and `--allow-exec-origin` does not open `/work`. Both may
+be given to one runner.
 
-**Built with 💚 and lots of nostalgia**
+**A program run this way has your user rights**, like every program the runner
+starts. Keystone shows you each program before it runs and runs it only when
+you say yes, and it offers no runs while its Offline mode is on.
 
-*"The Matrix is everywhere. It is all around us. Even now, in this very code."*
+## Tests
+
+```bash
+npm test                 # strict type-check + 188 unit tests
+npm run test:e2e         # 13 checks in headless Chromium against a preview (needs Playwright)
+npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
+```
+
+| What is checked | File |
+|---|---|
+| Every one of the 46 coursework programs, answered a line at a time in the page: Python 1–27 and C++ 1–2 in the browser, Java 1–17 through the runner. Where native CPython prints the same thing twice, the page must print all of it, in order | `tests/e2e/matrix.e2e.mjs`, `tests/coursework/scripts.mjs` |
+| One freshly written program per language (Python, JavaScript, Java, C, C++, Rust, TypeScript) prints a prompt, waits, and reads the typed line | `tests/e2e/matrix.e2e.mjs`, `tests/unit/runner.test.js` |
+| Who may reach the runner: token, loopback Host, same-origin, JSON only, size limits, no cross-origin headers, no path traversal, no inherited secrets | `tests/unit/runner.test.js` |
+| Workspace mode: only the named origin, nothing outside the workspace or in its closed parts (also through a link), edits exact and undoable, only listed checks with checked words, time limits, one level deep | `tests/unit/workspace.test.js` |
+| Connectors: started only when asked, only listed tools of listed servers, arguments checked before the server sees them, text only and limited, a changed tool withheld, no secrets and one level of depth for the server, no questions answered but ping, a server that hangs, floods or dies dealt with, `.cmd` shims given plain words only | `tests/unit/connectors.test.js` (with a fake MCP server written by the test) |
+| Runs for another page: only the origin named with `--allow-exec-origin`, with headers for exactly it, still behind the token and the loopback Host; a run's output, exit code and refusals readable by it; `--allow-origin` alone opens no `/exec`; a malformed origin stops the start | `tests/unit/execorigin.test.js` |
+| The WebAssembly C++ matches a native build on both tools (g++, clang++ or MSVC), and exits cleanly on end of input | `tests/unit/wasi.test.js` |
+| The site embeds the canonical coursework exactly, not a rewrite, and the generated files name no folder of the machine that made them | `tests/unit/codedata.test.js` |
+| Router failover, circuit breaker, timeouts, request validation, CORS, rate limit (hosted engine) | `tests/unit/router.test.ts` |
+| Stdin channel encoding, end of input, interrupt semantics, interruptible sleep | `tests/unit/channel.test.js` |
+| Turtle stand-in geometry, text, timers and mainloop | `tests/unit/turtle.test.js` |
+| Ruff catches the D2 pattern; the repaired collective is clean | `tests/unit/analysis.test.js` |
+| Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, Brainfuck, ANALYZE without network | `tests/e2e/live.e2e.mjs` |
+
+Measured on Windows 11 with Python 3.12, JDK 21, MSVC 2022, Rust 1.98 and
+Node 24 (21 November 2026): 87 of 87, 13 of 13, and 53 of 53. A toolchain that
+is not installed is reported as SKIP by the matrix, never as a pass. With
+workspace mode (1 December 2026) the unit tests are 134 of 134; the two
+browser suites were not run again for it, since the page does not change.
+With SQL and connectors (2 December 2026) they are 179 of 179, the connector
+tests among them caught all 22 deliberate breakages of `runner/connectors.mjs`
+tried on them, and the connectors were run against a server built on the
+official MCP SDK (1.32.1): started, listed, called, and refused bad arguments.
+With runs for another page (3 December 2026, version 3.1.0) they are 187 of
+187; six of the eight new tests fail on the runner before the change, and the
+other two check that nothing else was opened. With the check that the
+generated files name no folder of the machine that made them (also 3 December;
+it fails on the files as they were) they are 188 of 188.
+
+## ANALYZE
+
+Deterministic feedback only (`src/analysis/`): Ruff 0.17 on Python with rules
+E4 E7 E9 F B, and Lizard 1.26.1 cyclomatic complexity for Python, Java, C, C++
+and JavaScript. Both run in a worker, with no request beyond this site's own
+files. Every line of the report is a rule code or a count. ADR-008 records why
+model-based tools were rejected.
+
+## Batch execution
+
+`supabase/functions/code-executor/` is a Hono app with a zod-validated request
+schema. It routes to self-hosted Piston first and Judge0 second, each behind
+its own circuit breaker (cockatiel): three transport failures open an engine's
+circuit for 30 seconds. A program that fails is an answer, not an engine
+failure, and never trips a breaker. Output is capped at 256 KB.
+
+`GET /code-executor/runtimes` returns what the engines can run right now. The
+site's Language Info panel reads it, and `npm run check-languages` fails when
+`src/data/languages.json` claims a language the engines do not have.
+
+No request ever goes to emkc.org. That public Piston endpoint has required a
+token since 15 February 2026, and depending on it is what took the first
+version offline.
+
+## Layout
+
+```
+src/live/           tier 1: stdin channel, Python worker, WASI worker, turtle stand-in
+src/analysis/       ANALYZE worker and report formatting
+src/terminal.js     xterm.js with a small line editor (echo, Backspace, Enter, ^C, ^D)
+src/codeData.js     GENERATED from collectives/ — do not edit
+src/data/           the language list the site claims
+public/wasm/        the compiled C++ collective and its BUILDINFO.json
+runner/             the local runner: languages, sessions, and workspace mode (workspaces.mjs)
+supabase/functions/ tier 2: edge function and the shared router
+backend/            docker compose for Piston, Judge0, Caddy, Uptime Kuma
+scripts/            asset setup, code generation, sync, wasm build, language check
+docs/adr/           eight architecture decision records
+```
+
+## Not built
+
+- `PLANNED` Tier 3: an interactive terminal on the server for languages that
+  cannot run in a browser (ADR-002, ADR-004). Python and C++ no longer need it.
+- `PLANNED` Java inside the browser page (TeaVM). Today Java runs live through the
+  local runner, and is unavailable on the hosted site.
+- PowerShell is left out on purpose: run through pipes, `Read-Host` does not print
+  its prompt, and printing a prompt and then waiting is the point. Bash too: on
+  Windows it is WSL's, which needs a Linux distribution installed, and `read -p`
+  hides its prompt in a pipe the same way. Both can still run as a workspace
+  check (`"command": "powershell", "args": ["-NoProfile", "-File", "check.ps1"]`).
+- SQL runs a script the way `psql -v ON_ERROR_STOP=1 -f` does: each result as a
+  table, the first error with its line, and nothing after it. Only `\prompt` and
+  `\echo` of psql's backslash commands are understood; a typed value goes in
+  quoted (`:'name'`, `:"name"`), never raw, so typed text cannot become SQL.
+  `E'...'` strings with backslash escapes are not followed when looking for
+  `:'name'` and semicolons.
+- `PLANNED` Go, Ruby and other toolchains for the runner. Each needs an entry in
+  `runner/languages.mjs` and a typed-input test; none is listed until it has both.
+- `PLANNED` clang-tidy, cppcheck and PMD as backend analyzers.
+- `PLANNED` Repository import by URL with secret scanning (Gitleaks CLI).
+- The turtle stand-in ignores keyboard and mouse events and does not draw the
+  turtle's shape. Nothing in the coursework uses either.
+
+## Licenses
+
+MIT — see `LICENSE`. Pyodide (MPL-2.0) is served unmodified. Judge0 (GPL-3.0)
+runs as a separate service and is never vendored (ADR-003). The analysis
+wheels are MIT, BSD-2-Clause and MPL-2.0.

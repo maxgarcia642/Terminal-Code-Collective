@@ -1,0 +1,113 @@
+# Terminal Code Collective — self-hosted execution engines (Tier 2).
+#
+# One small Linux VPS runs everything here. Only Caddy is reachable from the
+# internet, and it refuses any request without the shared ENGINE_KEY header,
+# so the engines answer the Supabase edge function and nobody else.
+#
+#   cp .env.example .env && cp judge0.conf.example judge0.conf   # then edit both
+#   docker compose up -d
+#   node ../scripts/install-runtimes.mjs --piston http://127.0.0.1:2000/api/v2
+#
+# Not exercised in CI: this file was validated for syntax, not run. See README.
+
+name: tcc-engines
+
+services:
+  caddy:
+    image: caddy:2.10
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ENGINES_HOST: ${ENGINES_HOST:?set ENGINES_HOST in .env}
+      ENGINE_KEY: ${ENGINE_KEY:?set ENGINE_KEY in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks: [edge, engines]
+
+  # Piston (MIT). Its sandbox (isolate) needs a privileged container. Jobs run
+  # with networking disabled; only the package manager reaches the internet.
+  piston:
+    image: ghcr.io/engineer-man/piston
+    restart: unless-stopped
+    privileged: true
+    ports:
+      - "127.0.0.1:2000:2000" # for install-runtimes.mjs on the VPS itself
+    environment:
+      PISTON_DISABLE_NETWORKING: "true"
+      PISTON_RUN_TIMEOUT: "5000"
+      PISTON_COMPILE_TIMEOUT: "10000"
+      PISTON_OUTPUT_MAX_SIZE: "262144" # matches the 256 KB cap in the router
+      PISTON_MAX_PROCESS_COUNT: "64" # fork-bomb ceiling
+      PISTON_MAX_OPEN_FILES: "2048"
+      PISTON_MAX_FILE_SIZE: "4194304"
+      PISTON_RUN_MEMORY_LIMIT: "268435456"
+      PISTON_MAX_CONCURRENT_JOBS: "4"
+    tmpfs:
+      - /piston/jobs:exec,uid=1000,gid=1000,mode=711
+      - /tmp:exec
+    volumes:
+      - piston-packages:/piston/packages
+    networks: [engines, egress]
+
+  # Judge0 CE (GPL-3.0) — a separate service, never vendored. 1.13.1 or later:
+  # earlier releases are affected by CVE-2024-29021 and related escapes.
+  judge0-server:
+    image: judge0/judge0:1.13.1
+    restart: unless-stopped
+    privileged: true
+    env_file: judge0.conf
+    depends_on: [judge0-db, judge0-redis]
+    networks: [engines, judge0-internal]
+
+  judge0-workers:
+    image: judge0/judge0:1.13.1
+    restart: unless-stopped
+    privileged: true
+    command: ["./scripts/workers"]
+    env_file: judge0.conf
+    depends_on: [judge0-db, judge0-redis]
+    networks: [judge0-internal]
+
+  judge0-db:
+    image: postgres:16.4
+    restart: unless-stopped
+    env_file: judge0.conf
+    volumes:
+      - judge0-db:/var/lib/postgresql/data
+    networks: [judge0-internal]
+
+  judge0-redis:
+    image: redis:7.4
+    restart: unless-stopped
+    command: ["bash", "-c", 'docker-entrypoint.sh --appendonly no --requirepass "$$REDIS_PASSWORD"']
+    env_file: judge0.conf
+    networks: [judge0-internal]
+
+  # Uptime Kuma (MIT): watches both engines. Bound to localhost; reach it with
+  #   ssh -L 3001:127.0.0.1:3001 your-vps
+  uptime-kuma:
+    image: louislam/uptime-kuma:2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - uptime-kuma:/app/data
+    networks: [engines, egress]
+
+networks:
+  edge: {}
+  engines: {}
+  egress: {}
+  # Postgres and Redis have no route out and no route in from the internet.
+  # CVE-2024-29021 reached Judge0's database from a submission; keep it walled off.
+  judge0-internal:
+    internal: true
+
+volumes:
+  caddy-data: {}
+  piston-packages: {}
+  judge0-db: {}
+  uptime-kuma: {}

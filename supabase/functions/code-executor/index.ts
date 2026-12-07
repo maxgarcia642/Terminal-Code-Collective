@@ -1,116 +1,54 @@
+/**
+ * code-executor — Supabase edge function (Deno).
+ *
+ * Wires the environment into the router and the HTTP app. All logic lives in
+ * ../_shared/exec/ so it can be unit-tested under Node; this file only reads
+ * configuration. Bare imports (hono, zod, cockatiel) resolve through the import
+ * map in ./deno.json.
+ *
+ * Environment (set with `supabase secrets set`):
+ *   PISTON_URL        https://engines.example.com/piston/api/v2
+ *   JUDGE0_URL        https://engines.example.com/judge0      (optional)
+ *   JUDGE0_TOKEN      Judge0 auth token                       (optional)
+ *   ENGINE_KEY        shared secret checked by backend/Caddyfile
+ *   ALLOWED_ORIGINS   comma-separated site origins
+ */
+
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createApp } from "../_shared/exec/app.ts";
+import { createJudge0 } from "../_shared/exec/judge0.ts";
+import { createPiston } from "../_shared/exec/piston.ts";
+import { createRouter } from "../_shared/exec/router.ts";
+import type { Provider } from "../_shared/exec/types.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
-};
+const env = (k: string) => Deno.env.get(k)?.trim() || undefined;
+const engineKey = env("ENGINE_KEY");
 
-const PISTON_API = 'https://emkc.org/api/v2/piston';
+const providers: Provider[] = [];
+const pistonUrl = env("PISTON_URL");
+if (pistonUrl) providers.push(createPiston({ baseUrl: pistonUrl, apiKey: engineKey }));
+const judge0Url = env("JUDGE0_URL");
+if (judge0Url) providers.push(createJudge0({ baseUrl: judge0Url, authToken: env("JUDGE0_TOKEN"), apiKey: engineKey }));
 
-const languageVersions: Record<string, string> = {
-  'python': '3.10.0',
-  'java': '15.0.2',
-  'javascript': '18.15.0',
-  'c++': '10.2.0',
-  'c': '10.2.0',
-  'csharp': '6.12.0',
-  'go': '1.16.2',
-  'rust': '1.68.2',
-  'ruby': '3.0.1',
-  'php': '8.2.3',
-  'typescript': '5.0.3',
-  'swift': '5.3.3',
-  'kotlin': '1.8.20',
-  'scala': '3.2.2',
-  'r': '4.1.1',
-  'perl': '5.36.0',
-  'lua': '5.4.4',
-  'bash': '5.2.0',
-  'haskell': '9.0.1',
-};
-
-Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, {
-      status: 200,
-      headers: corsHeaders,
-    });
-  }
-
-  try {
-    const { code, language, stdin } = await req.json();
-
-    if (!code || !language) {
-      return new Response(
-        JSON.stringify({ success: false, error: 'Missing code or language' }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    const version = languageVersions[language] || '3.10.0';
-
-    const pistonResponse = await fetch(`${PISTON_API}/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        language: language,
-        version: version,
-        files: [{ content: code }],
-        stdin: stdin || '',
-        run_timeout: 30000,
-      })
-    });
-
-    if (!pistonResponse.ok) {
-      return new Response(
-        JSON.stringify({ success: false, error: `Piston API error: ${pistonResponse.status}` }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    const result = await pistonResponse.json();
-
-    if (result.compile && result.compile.code !== 0) {
-      return new Response(
-        JSON.stringify({ 
-          success: false, 
-          error: `Compilation error:\n${result.compile.stderr || result.compile.output || 'Unknown compilation error'}` 
-        }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    if (result.run) {
-      let output = '';
-      if (result.run.stdout) output += result.run.stdout;
-      if (result.run.stderr) output += (output ? '\n' : '') + result.run.stderr;
-
-      const isSuccess = result.run.code === 0;
-
-      if (!isSuccess && !output) {
-        output = `Execution failed with exit code ${result.run.code}. No output produced.`;
-      }
-
-      const responseBody = isSuccess
-        ? { success: true, output: output || '(no output)' }
-        : { success: false, error: output || 'Execution failed with unknown error', exitCode: result.run.code };
-
-      return new Response(
-        JSON.stringify(responseBody),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    return new Response(
-      JSON.stringify({ success: false, error: 'Unexpected response from execution service' }),
-      { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
-
-  } catch (error) {
-    return new Response(
-      JSON.stringify({ success: false, error: error.message || 'Internal server error' }),
-      { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
-  }
+const router = createRouter({
+  providers,
+  // Judge0's resource accounting is stricter for compiled languages; Piston
+  // has the wider catalogue, so it leads everywhere else.
+  preference: {
+    c: ["judge0", "piston"],
+    cpp: ["judge0", "piston"],
+    "c++": ["judge0", "piston"],
+    java: ["judge0", "piston"],
+    rust: ["judge0", "piston"],
+  },
 });
+
+const app = createApp({
+  router,
+  allowedOrigins: (env("ALLOWED_ORIGINS") ?? "http://localhost:5173,http://localhost:4173")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean),
+});
+
+Deno.serve(app.fetch);
