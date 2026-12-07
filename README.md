@@ -236,7 +236,7 @@ you say yes, and it offers no runs while its Offline mode is on.
 ## Tests
 
 ```bash
-npm test                 # strict type-check + 187 unit tests
+npm test                 # strict type-check + 188 unit tests
 npm run test:e2e         # 13 checks in headless Chromium against a preview (needs Playwright)
 npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
@@ -250,7 +250,7 @@ npm run build && npm run test:matrix   # all 46 coursework programs, typed throu
 | Connectors: started only when asked, only listed tools of listed servers, arguments checked before the server sees them, text only and limited, a changed tool withheld, no secrets and one level of depth for the server, no questions answered but ping, a server that hangs, floods or dies dealt with, `.cmd` shims given plain words only | `tests/unit/connectors.test.js` (with a fake MCP server written by the test) |
 | Runs for another page: only the origin named with `--allow-exec-origin`, with headers for exactly it, still behind the token and the loopback Host; a run's output, exit code and refusals readable by it; `--allow-origin` alone opens no `/exec`; a malformed origin stops the start | `tests/unit/execorigin.test.js` |
 | The WebAssembly C++ matches a native build on both tools (g++, clang++ or MSVC), and exits cleanly on end of input | `tests/unit/wasi.test.js` |
-| The site embeds the canonical coursework exactly, not a rewrite | `tests/unit/codedata.test.js` |
+| The site embeds the canonical coursework exactly, not a rewrite, and the generated files name no folder of the machine that made them | `tests/unit/codedata.test.js` |
 | Router failover, circuit breaker, timeouts, request validation, CORS, rate limit (hosted engine) | `tests/unit/router.test.ts` |
 | Stdin channel encoding, end of input, interrupt semantics, interruptible sleep | `tests/unit/channel.test.js` |
 | Turtle stand-in geometry, text, timers and mainloop | `tests/unit/turtle.test.js` |
@@ -268,7 +268,9 @@ tried on them, and the connectors were run against a server built on the
 official MCP SDK (1.32.1): started, listed, called, and refused bad arguments.
 With runs for another page (3 December 2026, version 3.1.0) they are 187 of
 187; six of the eight new tests fail on the runner before the change, and the
-other two check that nothing else was opened.
+other two check that nothing else was opened. With the check that the
+generated files name no folder of the machine that made them (also 3 December;
+it fails on the files as they were) they are 188 of 188.
 
 ## ANALYZE
 
