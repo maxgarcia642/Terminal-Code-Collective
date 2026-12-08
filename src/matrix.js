@@ -1,7 +1,12 @@
 
-export function initMatrix() {
+/**
+ * The Matrix rain behind the page. Returns { start, stop, running } so the
+ * person's settings (siteSettings.js) can turn it off; stopped, the canvas is
+ * hidden and draws nothing.
+ */
+export function initMatrix({ start: startNow = true } = {}) {
   const canvas = document.getElementById('matrix-bg');
-  if (!canvas) return;
+  if (!canvas) return { start() {}, stop() {}, running: () => false };
 
   const ctx = canvas.getContext('2d');
 
@@ -184,12 +189,33 @@ export function initMatrix() {
     }
   }
 
-  setInterval(draw, 33);
+  let timer = null;
+
+  function start() {
+    if (timer !== null) return;
+    canvas.style.display = '';
+    timer = setInterval(draw, 33);
+  }
+
+  function stop() {
+    if (timer === null) return;
+    clearInterval(timer);
+    timer = null;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    horizontalKeywords.length = 0;
+    popupKeywords.length = 0;
+    canvas.style.display = 'none';
+  }
+
+  if (startNow) start();
+  else canvas.style.display = 'none';
 
   window.addEventListener('resize', () => {
     canvas.width = window.innerWidth;
     canvas.height = window.innerHeight;
   });
+
+  return { start, stop, running: () => timer !== null };
 }
 
 

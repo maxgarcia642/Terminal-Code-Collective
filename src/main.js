@@ -14,6 +14,23 @@ import { LiveSession } from "./live/session.js";
 import { connectRunner } from "./live/runner.js";
 import { runBatch, batchConfigured, fetchRuntimes } from "./batch.js";
 import { analyze, formatReport } from "./analysis/analyze.js";
+import {
+  BUILT_IN,
+  DEPLOYMENT_FILE,
+  ENFORCED,
+  HELD,
+  SITE_DEFAULT,
+  SITE_SETTINGS,
+  STORAGE_KEY,
+  TERMINAL_COLORS,
+  describeRange,
+  keepChange,
+  loadDeployment,
+  motionOn,
+  readSaved,
+  resolveSiteSettings,
+  writeSaved,
+} from "./siteSettings.js";
 import languages from "./data/languages.json";
 
 // The C++ collective is compiled ahead of time; see scripts/build-cpp-wasm.sh.
@@ -40,10 +57,26 @@ let runner = null; // the local runner, when this page was served by it
 let batchQueue = [];
 let batchRunning = false;
 
+// The person's settings (siteSettings.js): what this browser keeps, what the
+// deployment's tcc-settings.json says, and the values those make.
+let rain; // the Matrix rain's { start, stop, running }
+let reducedMotion = null; // the system's "reduce motion" preference, when the browser reports one
+let effectsOn = true;
+let savedSettings = {};
+// False once the browser did not keep one of this tab's changes: from then on
+// this tab's copy, which has that change, is the one to build on.
+let savedKept = true;
+let deployment = null;
+let settingsProblems = [];
+let siteSettings = resolveSiteSettings();
+// The parts of the page made inert while SETTINGS is open, so focus stays in it.
+let settingsBackground = [];
+
 // ---------------------------------------------------------------- effects
-// Unchanged from the original site.
+// Unchanged from the original site, except that the settings can turn them off.
 
 function triggerGlitch() {
+  if (!effectsOn) return;
   const container = document.querySelector(".main-container");
   if (container) {
     container.classList.add("glitch-effect");
@@ -52,7 +85,7 @@ function triggerGlitch() {
 }
 
 function triggerShake(element) {
-  if (element) {
+  if (element && effectsOn) {
     element.classList.add("shake-effect");
     setTimeout(() => element.classList.remove("shake-effect"), 300);
   }
@@ -80,7 +113,7 @@ function createSpark(x, y) {
 }
 
 function createSparkBurst(element) {
-  if (!element) return;
+  if (!element || !effectsOn) return;
   const rect = element.getBoundingClientRect();
   const centerX = rect.left + rect.width / 2;
   const centerY = rect.top + rect.height / 2;
@@ -388,22 +421,244 @@ function addCodeInteractivity() {
 
 // ------------------------------------------------------- language popup
 
+/** An element holding `parts`: strings become text, never markup. */
+function element(tag, ...parts) {
+  const node = document.createElement(tag);
+  node.append(...parts.map((part) => (part instanceof Node ? part : String(part ?? ""))));
+  return node;
+}
+
+/** A list item: a name in bold, then text. What the runner or an engine reports is only ever text. */
+const listItem = (name, rest) => (name === null ? element("li", rest) : element("li", element("strong", name), rest));
+
 function describeRunner() {
   const status = $("runner-status");
   const list = $("runner-language-list");
   if (!runner) {
-    status.innerHTML =
-      "This page was not opened through the local runner, so these languages are off. " +
-      "Get the code and run <code>npm install</code>, then <code>npm run local</code>: it opens this same terminal with them switched on.";
-    list.innerHTML = languages.runner.map((l) => `<li><strong>${l.label}</strong> — reads ${l.input}</li>`).join("");
+    status.replaceChildren(
+      "This page was not opened through the local runner, so these languages are off. Get the code and run ",
+      element("code", "npm install"),
+      ", then ",
+      element("code", "npm run local"),
+      ": it opens this same terminal with them switched on.",
+    );
+    list.replaceChildren(...languages.runner.map((l) => listItem(l.label, ` — reads ${l.input}`)));
     return;
   }
   const found = runner.languages.filter((l) => l.available);
-  const missing = runner.languages.filter((l) => !l.available).map((l) => l.label);
+  const missing = runner.languages.filter((l) => !l.available && !l.off).map((l) => l.label);
+  const off = runner.languages.filter((l) => l.off).map((l) => l.label);
   status.textContent = `The local runner is connected. Found on this computer: ${found.length} of ${runner.languages.length}.`;
-  list.innerHTML =
-    found.map((l) => `<li><strong>${l.label}</strong> — ${l.version}; reads ${l.input}</li>`).join("") +
-    (missing.length ? `<li>Not installed here: ${missing.join(", ")}</li>` : "");
+  list.replaceChildren(
+    ...found.map((l) => listItem(l.label, ` — ${l.version}; reads ${l.input}`)),
+    ...(missing.length ? [listItem(null, `Not installed here: ${missing.join(", ")}`)] : []),
+    ...(off.length ? [listItem(null, `Turned off in the runner's settings: ${off.join(", ")}`)] : []),
+  );
+}
+
+// --------------------------------------------------------------- settings
+
+/** localStorage, or null where the browser does not offer it to this page. */
+function browserStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Put the current settings into effect: terminal, editors, rain and effects. */
+function applySiteSettings() {
+  const values = siteSettings.values;
+  terminal.configure({
+    fontSize: values.terminalFontSize,
+    colors: TERMINAL_COLORS[values.terminalColor],
+    scrollback: values.scrollback,
+    cursorBlink: values.cursorBlink,
+  });
+  // Without a choice the stylesheet's sizes apply, which shrink on small screens.
+  const root = document.documentElement;
+  const editorSet = siteSettings.sources.editorFontSize !== BUILT_IN;
+  root.classList.toggle("tcc-editor-size-set", editorSet);
+  if (editorSet) root.style.setProperty("--tcc-editor-font-size", `${values.editorFontSize}px`);
+  else root.style.removeProperty("--tcc-editor-font-size");
+  const reduced = Boolean(reducedMotion?.matches);
+  if (motionOn(values.matrixRain, reduced)) rain.start();
+  else rain.stop();
+  effectsOn = motionOn(values.effects, reduced);
+}
+
+const CHOICE_NAMES = {
+  auto: "auto (still when the system asks for less motion)",
+  on: "on",
+  off: "off",
+};
+
+const SOURCE_NAMES = {
+  [BUILT_IN]: "built-in",
+  [SITE_DEFAULT]: "this site's default",
+  yours: "yours",
+  [ENFORCED]: "set by this site",
+  [HELD]: "held by this site (the value it sets is not valid)",
+};
+
+function settingsChanged() {
+  siteSettings = resolveSiteSettings({ deployment, saved: savedSettings });
+  applySiteSettings();
+  renderSettingsForm();
+}
+
+function showSettingsProblems(extra = []) {
+  const box = $("settings-problems");
+  const all = [...settingsProblems, ...siteSettings.problems, ...extra];
+  box.hidden = all.length === 0;
+  box.textContent = all.length ? `Not used: ${all.join("; ")}.` : "";
+}
+
+function changeFromForm(setting, input) {
+  const raw = setting.kind === "bool" ? input.checked : input.value;
+  let result;
+  try {
+    // Made to what the browser keeps now, so a change made in another tab stays.
+    result = keepChange(browserStorage(), savedSettings, setting.key, raw, siteSettings, { fromStorage: savedKept });
+  } catch (error) {
+    renderSettingsForm();
+    showSettingsProblems([error.message]);
+    return;
+  }
+  savedSettings = result.saved;
+  savedKept = result.kept;
+  settingsChanged();
+  if (!result.kept) showSettingsProblems(["this browser did not keep the change, so it lasts until the page is closed"]);
+}
+
+/** Forget every choice of yours. Says so when the browser does not forget them. */
+function resetSettings() {
+  savedSettings = {};
+  savedKept = writeSaved(browserStorage(), savedSettings);
+  settingsChanged();
+  if (!savedKept) showSettingsProblems(["this browser did not forget your settings, so they come back when the page is opened again"]);
+}
+
+/** Another tab changed the settings this browser keeps: take its values, as a reload would. */
+function settingsChangedElsewhere(event) {
+  if (event.key !== STORAGE_KEY && event.key !== null) return;
+  const latest = readSaved(browserStorage());
+  if (latest.problem) return;
+  savedSettings = latest.saved;
+  savedKept = true;
+  settingsChanged();
+}
+
+function openSettings() {
+  const popup = $("settings-popup");
+  if (popup.classList.contains("active")) return;
+  renderSettingsForm();
+  // Everything else is inert while the window is open: Tab and the screen
+  // reader stay inside it, as aria-modal says they do.
+  settingsBackground = [...document.body.children].filter((node) => node !== popup && !node.inert);
+  for (const node of settingsBackground) node.inert = true;
+  popup.classList.add("active");
+  $("settings-form").querySelector("input:not(:disabled), select:not(:disabled)")?.focus();
+}
+
+/** Tab from the window's last field goes to its first, and Shift+Tab from the first to the last. */
+function keepFocusInSettings(event) {
+  const stops = [...$("settings-popup").querySelectorAll("button, input, select, textarea, a[href]")].filter((node) => !node.disabled && node.getClientRects().length > 0);
+  if (stops.length === 0) return;
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function closeSettings() {
+  const popup = $("settings-popup");
+  if (!popup.classList.contains("active")) return;
+  popup.classList.remove("active");
+  for (const node of settingsBackground) node.inert = false;
+  settingsBackground = [];
+  // Back where the person was: the button that opened the window.
+  $("settings-btn").focus();
+}
+
+/** The form in the SETTINGS window, drawn from SITE_SETTINGS. */
+function renderSettingsForm() {
+  const form = $("settings-form");
+  if (!form) return;
+  // Drawn again after every change: the field that had focus keeps it.
+  const focused = form.contains(document.activeElement) ? document.activeElement.id : null;
+  form.replaceChildren(
+    ...SITE_SETTINGS.map((setting) => {
+      const row = document.createElement("label");
+      row.className = "settings-row";
+      const name = document.createElement("span");
+      name.className = "settings-label";
+      name.textContent = setting.label;
+      let input;
+      if (setting.kind === "choice") {
+        input = document.createElement("select");
+        for (const choice of setting.choices) {
+          const option = document.createElement("option");
+          option.value = choice;
+          option.textContent = CHOICE_NAMES[choice] ?? choice;
+          input.append(option);
+        }
+        input.value = siteSettings.values[setting.key];
+      } else if (setting.kind === "bool") {
+        input = document.createElement("input");
+        input.type = "checkbox";
+        input.checked = siteSettings.values[setting.key];
+      } else {
+        input = document.createElement("input");
+        input.type = "number";
+        input.min = String(setting.min);
+        input.max = String(setting.max);
+        input.step = "1";
+        input.value = String(siteSettings.values[setting.key]);
+        input.title = `Takes ${describeRange(setting)}.`;
+      }
+      input.id = `setting-${setting.key}`;
+      input.name = setting.key;
+      input.disabled = siteSettings.locked.includes(setting.key);
+      input.addEventListener("change", () => changeFromForm(setting, input));
+      const source = document.createElement("span");
+      source.className = "settings-source";
+      source.id = `setting-${setting.key}-source`;
+      source.textContent = SOURCE_NAMES[siteSettings.sources[setting.key]] ?? siteSettings.sources[setting.key];
+      row.append(name, input, source);
+      return row;
+    }),
+  );
+  if (focused) {
+    const again = document.getElementById(focused);
+    if (again && !again.disabled) again.focus();
+  }
+  showSettingsProblems();
+}
+
+/** Read what this browser keeps now, and the deployment's file when it answers. */
+function startSettings() {
+  reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
+  const kept = readSaved(browserStorage());
+  savedSettings = kept.saved;
+  if (kept.problem) settingsProblems.push(kept.problem);
+  siteSettings = resolveSiteSettings({ saved: savedSettings });
+  applySiteSettings();
+  reducedMotion?.addEventListener?.("change", applySiteSettings);
+  window.addEventListener("storage", settingsChangedElsewhere);
+  return loadDeployment(window.fetch.bind(window), new URL(DEPLOYMENT_FILE, document.baseURI).href).then((loaded) => {
+    deployment = loaded.deployment;
+    if (loaded.problem) settingsProblems.push(loaded.problem);
+    settingsChanged();
+    for (const problem of [...settingsProblems, ...siteSettings.problems]) console.warn(`[settings] ${problem} (not used)`);
+    return siteSettings.values;
+  });
 }
 
 function updateSupportedLine() {
@@ -413,9 +668,7 @@ function updateSupportedLine() {
 }
 
 async function fillLanguagePopup() {
-  $("live-language-list").innerHTML = languages.live
-    .map((l) => `<li><strong>${l.label}</strong> — ${l.how}; reads ${l.input}</li>`)
-    .join("");
+  $("live-language-list").replaceChildren(...languages.live.map((l) => listItem(l.label, ` — ${l.how}; reads ${l.input}`)));
   describeRunner();
   const section = $("batch-section");
   const status = $("batch-status");
@@ -428,19 +681,21 @@ async function fillLanguagePopup() {
     const runtimes = await fetchRuntimes();
     const names = [...new Set(runtimes.languages.map((r) => r.language))].sort();
     status.textContent = `${names.length} languages reported by the engines right now (${runtimes.providers.join(", ")}):`;
-    list.innerHTML = `<li>${names.join(", ")}</li>`;
+    list.replaceChildren(listItem(null, names.join(", ")));
   } catch (err) {
     status.textContent = `The hosted engine did not answer (${err.message}).`;
-    list.innerHTML = "";
+    list.replaceChildren();
   }
 }
 
 // --------------------------------------------------------------- startup
 
 function initializeApp() {
-  initMatrix();
+  // Started, or not, by the settings below.
+  rain = initMatrix({ start: false });
 
   terminal = createTerminal($("output-display"));
+  const settingsReady = startSettings();
   turtle = createTurtleWindow({
     root: $("turtle-window"),
     canvas: $("turtle-canvas"),
@@ -502,6 +757,22 @@ function initializeApp() {
     if (e.target === $("info-popup")) $("info-popup").classList.remove("active");
   });
 
+  $("settings-btn").addEventListener("click", () => {
+    triggerShake($("settings-btn"));
+    openSettings();
+  });
+  $("close-settings").addEventListener("click", closeSettings);
+  // Each field applies on change; there is nothing to submit.
+  $("settings-form").addEventListener("submit", (e) => e.preventDefault());
+  $("settings-popup").addEventListener("click", (e) => {
+    if (e.target === $("settings-popup")) closeSettings();
+  });
+  $("settings-popup").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") return closeSettings();
+    if (e.key === "Tab") keepFocusInSettings(e);
+  });
+  $("settings-reset").addEventListener("click", resetSettings);
+
   $("close-terminal").addEventListener("click", () => {
     triggerShake($("close-terminal"));
     if (session.running) session.interrupt();
@@ -554,6 +825,11 @@ function initializeApp() {
     isolated: session.available,
     status: () => $("output-status").textContent,
     runnerReady,
+    settingsReady,
+    settings: () => ({ ...siteSettings.values }),
+    settingSources: () => ({ ...siteSettings.sources }),
+    terminalOptions: () => terminal.settings(),
+    rainRunning: () => rain.running(),
   });
 
   console.log("%c CODING TERMINAL COLLECTIVE", "color: #0ff; font-size: 20px; font-weight: bold;");

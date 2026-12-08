@@ -40,6 +40,17 @@
     </div>
   </div>
 
+  <div id="settings-popup" class="info-popup settings-popup" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="info-popup-content">
+      <button class="close-popup" id="close-settings" aria-label="Close settings">X</button>
+      <h2 id="settings-title">Settings</h2>
+      <p>Your choices are kept in this browser. Whoever runs this site can choose the starting values, and can lock some; a locked one says so.</p>
+      <form id="settings-form" class="settings-form"></form>
+      <p id="settings-problems" class="note" hidden></p>
+      <button type="button" class="settings-reset" id="settings-reset">Forget my choices</button>
+    </div>
+  </div>
+
   <div class="main-container" id="main-container">
     <div class="hexagon-monitor" id="hexagon-monitor">
       <button class="close-hexagon" id="close-hexagon">X</button>
@@ -81,6 +92,10 @@
             <span class="title-bracket">&#9654;</span>
           </div>
           <div class="header-actions">
+            <button class="analyze-btn settings-btn" id="settings-btn" title="Text size, colors and motion">
+              <span class="btn-icon">&#9776;</span>
+              <span class="btn-text">SETTINGS</span>
+            </button>
             <button class="analyze-btn" id="analyze-btn" title="Lint and complexity report (no AI)">
               <span class="btn-icon">&#9881;</span>
               <span class="btn-text">ANALYZE</span>

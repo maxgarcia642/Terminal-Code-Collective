@@ -17,7 +17,10 @@
  *      the request comes from this same page (stops other sites);
  *   3. it carries the token generated for this launch, which is written into
  *      the page this server hands out and nowhere else;
- *   4. a request with a body is JSON and under 1 MB.
+ *   4. a request with a body is JSON, and no larger than what it carries
+ *      allows: a program, up to six times the source limit (JSON may write
+ *      one byte as six); a line of input, six times the input limit; eof and
+ *      kill, 16 KB; /work, 1 MiB.
  * No cross-origin headers are sent unless an origin is named as below, so a
  * preflight from another site fails. It listens on 127.0.0.1 only.
  *
@@ -43,6 +46,11 @@
  * same rules. See connectors.mjs.
  *
  *   node runner/server.mjs --workspaces workspaces.json --allow-origin http://localhost:4173
+ *
+ * Everything above, and the limits, the languages offered and the compilers
+ * used, are settings: a flag, a TCC_RUNNER_* variable, a settings file, or an
+ * administrator's policy file can set each one. See settings.mjs, --help and
+ * --print-config.
  */
 
 import http from "node:http";
@@ -54,9 +62,51 @@ import { detectAll, describe } from "./languages.mjs";
 import { Sessions, SessionError } from "./sessions.mjs";
 import { Workspaces, loadWorkspaces } from "./workspaces.mjs";
 import { Connectors, loadConnectors } from "./connectors.mjs";
+import {
+  FLAG,
+  SettingsError,
+  changedSettings,
+  describeSettings,
+  helpText,
+  isOrigin,
+  isToken,
+  limitsFrom,
+  resolveSettings,
+  settingsReport,
+  toolchainOptions,
+} from "./settings.mjs";
+
+export { isOrigin };
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+// /work's requests, as before: 1 MiB.
 const MAX_BODY = 1_048_576;
+// eof and kill carry nothing ({}), so a little is plenty.
+const CONTROL_BODY = 16_384;
+// JSON may write one byte of text as six (\u0001), so a body that carries a
+// text of n bytes may be 6n bytes, plus the rest of the object around it.
+const JSON_WORST = 6;
+const JSON_ROOM = 4_096;
+
+/**
+ * The largest body each /exec request may have, from the limits on what it
+ * carries: a program's source, a line of typed input, or nothing. Each is
+ * read in full only up to its own cap, and every valid source or line fits,
+ * however its JSON is escaped.
+ */
+export function bodyLimits({ maxSourceBytes, maxStdinBytes }) {
+  return {
+    run: JSON_WORST * maxSourceBytes + JSON_ROOM,
+    stdin: JSON_WORST * maxStdinBytes + JSON_ROOM,
+    control: CONTROL_BODY,
+    work: MAX_BODY,
+  };
+}
+
+/** The Host headers this runner answers to: its own loopback address, by IP or by name. */
+export function loopbackHosts(port) {
+  return [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`];
+}
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -97,9 +147,8 @@ function sameToken(given, expected) {
  * the origins named with --allow-origin; only /work passes any.
  */
 export function refusal(req, { port, token }, otherOrigins = new Set()) {
-  const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
   const host = String(req.headers.host ?? "").toLowerCase();
-  if (!allowedHosts.has(host)) return { status: 403, message: "This runner only answers on its own loopback address." };
+  if (!loopbackHosts(port).includes(host)) return { status: 403, message: "This runner only answers on its own loopback address." };
   const origin = req.headers.origin;
   const named = origin !== undefined && otherOrigins.has(origin);
   if (origin !== undefined && origin !== `http://${host}` && !named) return { status: 403, message: "Requests from other sites are refused." };
@@ -125,17 +174,12 @@ function send(res, status, body, extra = {}) {
   res.end(raw);
 }
 
-/** An origin as a browser sends it: a scheme and a host, nothing after. */
-export function isOrigin(text) {
-  return typeof text === "string" && /^[a-z][a-z0-9+.-]*:\/\/[A-Za-z0-9.\-[\]:]+$/.test(text);
-}
-
-async function readJson(req) {
+async function readJson(req, limit = MAX_BODY) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new SessionError(413, "That request is larger than the runner accepts.");
+    if (size > limit) throw new SessionError(413, "That request is larger than the runner accepts.");
     chunks.push(chunk);
   }
   if (!chunks.length) return {};
@@ -159,7 +203,10 @@ export function createRunner({
   allowOrigins = [],
   execOrigins = [],
 } = {}) {
+  // The token is written into the page; one that is not plain letters and digits could change the page.
+  if (!isToken(token)) throw new TypeError("A runner token is 16 to 256 letters, digits, - or _.");
   const sessions = new Sessions(toolchains, limits);
+  const caps = bodyLimits(sessions.limits);
   const state = { port, token };
   // Workspace mode exists only when a config was loaded; without one /work is a 404 like any other path.
   const work = workspaces ? new Workspaces(workspaces) : null;
@@ -169,8 +216,7 @@ export function createRunner({
   // Origins that may run programs (/exec). Named on their own: --allow-origin never opens /exec.
   const execOthers = new Set(execOrigins.filter(isOrigin));
 
-  const onThisAddress = (req) =>
-    [`127.0.0.1:${state.port}`, `localhost:${state.port}`, `[::1]:${state.port}`].includes(String(req.headers.host ?? "").toLowerCase());
+  const onThisAddress = (req) => loopbackHosts(state.port).includes(String(req.headers.host ?? "").toLowerCase());
 
   /** Cross-origin headers for a request from one of `named`, and none for anybody else. */
   function corsFor(req, named) {
@@ -208,7 +254,7 @@ export function createRunner({
     const denied = refusal(req, state, otherOrigins);
     if (denied) return send(res, denied.status, { error: denied.message }, cors);
     try {
-      const body = req.method === "POST" ? await readJson(req) : {};
+      const body = req.method === "POST" ? await readJson(req, caps.work) : {};
       return send(res, 200, await workAnswer(req, url, body), cors);
     } catch (err) {
       if (!(err instanceof SessionError)) throw err;
@@ -220,10 +266,12 @@ export function createRunner({
   async function execAnswer(req, url) {
     const path = url.pathname;
     if (req.method === "GET" && path === "/exec/languages") {
-      return [200, { platform: process.platform, languages: describe(toolchains), limits: { maxSessions: sessions.limits.maxSessions } }];
+      const { maxSessions, maxSourceBytes, maxOutputBytes, maxStdinBytes, compileMs, idleMs, wallMs } = sessions.limits;
+      const limits = { maxSessions, maxSourceBytes, maxOutputBytes, maxStdinBytes, compileSeconds: compileMs / 1000, idleMinutes: idleMs / 60_000, runMinutes: wallMs / 60_000 };
+      return [200, { platform: process.platform, languages: describe(toolchains), limits }];
     }
     if (req.method === "POST" && path === "/exec/run") {
-      const body = await readJson(req);
+      const body = await readJson(req, caps.run);
       return [200, await sessions.start({ language: body.language, code: body.code })];
     }
     const match = /^\/exec\/run\/([a-f0-9]{24})\/(events|stdin|eof|kill)$/.exec(path);
@@ -234,7 +282,7 @@ export function createRunner({
         return [200, await sessions.read(id, Number.isFinite(from) && from >= 0 ? from : 0)];
       }
       if (req.method === "POST") {
-        const body = await readJson(req);
+        const body = await readJson(req, action === "stdin" ? caps.stdin : caps.control);
         if (action === "stdin") sessions.write(id, body.data);
         else if (action === "eof") sessions.end(id);
         else if (action === "kill") sessions.kill(id);
@@ -263,8 +311,7 @@ export function createRunner({
 
   function page(req, res, url) {
     // The page carries the token, so it too is only handed to this address.
-    const host = String(req.headers.host ?? "").toLowerCase();
-    if (![`127.0.0.1:${state.port}`, `localhost:${state.port}`, `[::1]:${state.port}`].includes(host)) {
+    if (!onThisAddress(req)) {
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
       return res.end("This runner only answers on its own loopback address.");
     }
@@ -338,53 +385,70 @@ export function createRunner({
   };
 }
 
-function argument(name, fallback) {
-  const i = process.argv.indexOf(name);
-  return i !== -1 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
-}
-
-/** Every value given for a flag that may be repeated. */
-function argumentsFor(name) {
-  return process.argv.flatMap((arg, i) => (arg === name && process.argv[i + 1] ? [process.argv[i + 1]] : []));
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const port = Number.parseInt(argument("--port", process.env.TCC_RUNNER_PORT ?? "8787"), 10);
-  const configPath = argument("--workspaces", null);
-  const allowOrigins = argumentsFor("--allow-origin");
-  const execOrigins = argumentsFor("--allow-exec-origin");
-  const badExec = execOrigins.filter((origin) => !isOrigin(origin));
-  if (badExec.length) {
-    console.error(`The runner was not started: not an origin (a scheme and a host, nothing after): ${badExec.join(", ")}`);
+  const stopWith = (message) => {
+    console.error(message);
     process.exit(2);
+  };
+  let resolved;
+  try {
+    resolved = resolveSettings({ argv: process.argv.slice(2) });
+  } catch (error) {
+    if (!(error instanceof SettingsError)) throw error;
+    stopWith(`The runner was not started: ${error.message}`);
   }
+  if (resolved.help) {
+    console.log(helpText());
+    process.exit(0);
+  }
+  if (resolved.printConfig) {
+    console.log(resolved.json ? JSON.stringify(settingsReport(resolved), null, 2) : describeSettings(resolved));
+    process.exit(0);
+  }
+  const settings = resolved.values;
+  const notes = [...resolved.problems];
+  const token = process.env.TCC_RUNNER_TOKEN;
+  if (token && !isToken(token)) stopWith("The runner was not started: TCC_RUNNER_TOKEN must be 16 to 256 letters, digits, - or _.");
+  let allowOrigins = settings.allowOrigins;
   let workspaces = null;
   let connectors = [];
-  if (configPath) {
+  if (settings.workspaces) {
     try {
-      workspaces = loadWorkspaces(configPath);
-      connectors = loadConnectors(configPath, workspaces);
+      workspaces = loadWorkspaces(settings.workspaces);
+      connectors = loadConnectors(settings.workspaces, workspaces);
     } catch (error) {
-      console.error(`Workspace mode was not started: ${error.message}`);
-      process.exit(2);
-    }
-    const bad = allowOrigins.filter((origin) => !isOrigin(origin));
-    if (bad.length) {
-      console.error(`Workspace mode was not started: not an origin (a scheme and a host, nothing after): ${bad.join(", ")}`);
-      process.exit(2);
+      stopWith(`Workspace mode was not started: ${error.message}`);
     }
   } else if (allowOrigins.length) {
-    console.error("--allow-origin only means something together with --workspaces.");
-    process.exit(2);
+    if (resolved.sources.allowOrigins === FLAG) stopWith("--allow-origin only means something together with --workspaces.");
+    notes.push(`allowOrigins only means something together with workspaces, which is not set`);
+    allowOrigins = [];
   }
-  const runner = createRunner({ port, workspaces, connectors, allowOrigins, execOrigins, ...(process.env.TCC_RUNNER_TOKEN ? { token: process.env.TCC_RUNNER_TOKEN } : {}) });
+  const toolchains = detectAll(toolchainOptions(settings));
+  notes.push(...toolchains.problems);
+  const runner = createRunner({
+    port: settings.port,
+    limits: limitsFrom(settings),
+    toolchains,
+    workspaces,
+    connectors,
+    allowOrigins,
+    execOrigins: settings.execOrigins,
+    ...(token ? { token } : {}),
+  });
+  const execOrigins = settings.execOrigins;
   const actual = await runner.listen();
   const found = describe(runner.sessions.toolchains);
   console.log(`Terminal Code Collective · local runner`);
   console.log(`  open  http://127.0.0.1:${actual}/`);
   console.log(`  runs  ${found.filter((l) => l.available).map((l) => `${l.label} (${l.version})`).join("\n        ") || "nothing: no toolchain was found"}`);
-  const missing = found.filter((l) => !l.available).map((l) => l.label);
+  const missing = found.filter((l) => !l.available && !l.off).map((l) => l.label);
   if (missing.length) console.log(`  not installed here: ${missing.join(", ")}`);
+  const off = found.filter((l) => l.off).map((l) => l.label);
+  if (off.length) console.log(`  turned off in the settings: ${off.join(", ")}`);
+  const changed = changedSettings(resolved);
+  if (changed.length) console.log(`  settings: ${changed.join("; ")}`);
+  for (const note of notes) console.error(`  settings: ${note} (not used)`);
   console.log(`  Programs run with your own user rights, as they would from your terminal.`);
   if (runner.work) {
     const info = runner.work.info();

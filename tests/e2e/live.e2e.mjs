@@ -2,7 +2,9 @@
 /**
  * live.e2e.mjs — drives the built site in headless Chromium and checks the
  * things unit tests cannot: real blocking input, Ctrl+C, typewriter pacing,
- * the turtle window, the C++ binary in a worker, and ANALYZE.
+ * the turtle window, the C++ binary in a worker, ANALYZE, SETTINGS (focus,
+ * other tabs, a reset the browser refuses, the site's file), and the runner's
+ * language list shown as text.
  *
  *   npm run build && npm run preview   (in one terminal)
  *   npm run test:e2e                   (in another)
@@ -300,6 +302,231 @@ await check("ANALYZE: Ruff and Lizard report on the Python collective, no networ
   if (external.length) throw new Error(`analysis made external requests: ${external.join(", ")}`);
   void at;
   await page.close();
+});
+
+await check("SETTINGS: the site's defaults apply, your change is kept after a reload, and a value the site enforces is locked", async () => {
+  // What a deployment's tcc-settings.json would say, served for this page only.
+  const context = await browser.newContext();
+  await context.route("**/tcc-settings.json", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ defaults: { terminalFontSize: 18 }, enforced: { matrixRain: "off" } }) }),
+  );
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("        [pageerror]", e.message));
+  await page.goto(BASE);
+  await page.waitForFunction(() => window.__tcc !== undefined);
+  await page.evaluate(() => window.__tcc.settingsReady);
+  let settings = await page.evaluate(() => window.__tcc.settings());
+  if (settings.terminalFontSize !== 18) throw new Error(`the site's default text size was not used: ${settings.terminalFontSize}`);
+  if ((await page.evaluate(() => window.__tcc.terminalOptions())).fontSize !== 18) throw new Error("the terminal did not take the site's text size");
+  if (await page.evaluate(() => window.__tcc.rainRunning())) throw new Error("the rain runs although the site turned it off");
+
+  await page.click("#settings-btn");
+  await page.waitForSelector("#settings-popup.active");
+  if (!(await page.isDisabled("#setting-matrixRain"))) throw new Error("the enforced setting can be changed");
+  if ((await page.textContent("#setting-matrixRain-source")) !== "set by this site") throw new Error("the enforced setting does not say who set it");
+  await page.fill("#setting-terminalFontSize", "22");
+  await page.press("#setting-terminalFontSize", "Tab");
+  await page.selectOption("#setting-terminalColor", "amber");
+  await page.waitForFunction(() => window.__tcc.terminalOptions().fontSize === 22 && window.__tcc.terminalOptions().foreground === "#ffb000");
+
+  await page.reload();
+  await page.waitForFunction(() => window.__tcc !== undefined);
+  await page.evaluate(() => window.__tcc.settingsReady);
+  settings = await page.evaluate(() => window.__tcc.settings());
+  const sources = await page.evaluate(() => window.__tcc.settingSources());
+  if (settings.terminalFontSize !== 22 || sources.terminalFontSize !== "yours") throw new Error(`your text size was not kept: ${JSON.stringify({ settings, sources })}`);
+  if (settings.terminalColor !== "amber") throw new Error("your color was not kept");
+  if (settings.matrixRain !== "off" || sources.matrixRain !== "set by this site") throw new Error("the site's enforced value did not hold");
+
+  await page.click("#settings-btn");
+  await page.click("#settings-reset");
+  await page.waitForFunction(() => window.__tcc.settings().terminalFontSize === 18);
+  await context.close();
+});
+
+/** A page in `context`, with its settings read. */
+async function settled(context) {
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("        [pageerror]", e.message));
+  await page.goto(BASE);
+  await page.waitForFunction(() => window.__tcc !== undefined);
+  await page.evaluate(() => window.__tcc.settingsReady);
+  return page;
+}
+
+await check("SETTINGS: Tab stays inside the open window, and closing it gives focus back to the SETTINGS button", async () => {
+  const context = await browser.newContext();
+  const page = await settled(context);
+  await page.focus("#settings-btn");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#settings-popup.active");
+  const where = () => page.evaluate(() => (document.activeElement?.closest("#settings-popup") ? "inside" : document.activeElement?.id || document.activeElement?.tagName));
+  if ((await where()) !== "inside") throw new Error("opening SETTINGS did not move focus into it");
+  if (!(await page.evaluate(() => document.getElementById("main-container").inert))) throw new Error("the page behind SETTINGS can still be reached");
+  // The small "where it came from" text reads at 4.5:1 or better on the window's
+  // background, at the lightest point of its gradient, once the window has faded in.
+  await page.waitForFunction(() => document.getElementById("settings-popup").getAnimations().every((a) => a.playState !== "running"));
+  const contrast = await page.evaluate(() => {
+    const rgba = (color) => {
+      const [r, g, b, a = 1] = (color.match(/[\d.]+/g) ?? []).map(Number);
+      return [r, g, b, a];
+    };
+    const over = ([r, g, b, a], back) => [r * a + back[0] * (1 - a), g * a + back[1] * (1 - a), b * a + back[2] * (1 - a)];
+    const luminance = (rgb) => {
+      const [x, y, z] = rgb.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * x + 0.7152 * y + 0.0722 * z;
+    };
+    const ratio = (p, q) => {
+      const [light, dark] = [luminance(p), luminance(q)].sort((m, n) => n - m);
+      return (light + 0.05) / (dark + 0.05);
+    };
+    const label = document.querySelector(".settings-source");
+    // What lies behind the text, nearest first: every colour of an element's
+    // gradient, then its own colour, down to the first that hides what is behind.
+    const layers = [];
+    for (let node = label; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      const stops = (style.backgroundImage.match(/rgba?\([^)]*\)/g) ?? []).map(rgba);
+      const colour = rgba(style.backgroundColor);
+      if (stops.length) layers.push(stops);
+      if (colour[3] > 0) layers.push([colour]);
+      if (colour[3] >= 1 || (stops.length && stops.every((stop) => stop[3] >= 1))) break;
+    }
+    // Every background the text can be on: each layer laid over the ones beneath, down to the white canvas.
+    let backs = [[255, 255, 255]];
+    for (const layer of layers.reverse()) backs = backs.flatMap((back) => layer.map((colour) => over(colour, back)));
+    let opacity = 1;
+    for (let node = label; node && node !== document.body; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+    const [r, g, b, a] = rgba(getComputedStyle(label).color);
+    return Math.min(...backs.map((back) => ratio(over([r, g, b, a * opacity], back), back)));
+  });
+  if (!(contrast >= 4.5)) throw new Error(`the settings' small text is ${contrast.toFixed(2)}:1 on its background, under 4.5:1`);
+  // Nine stops in the window: fourteen Tabs go round it once and on.
+  for (let i = 1; i <= 14; i++) {
+    await page.keyboard.press("Tab");
+    const at = await where();
+    if (at !== "inside") throw new Error(`Tab ${i} left the window, for ${at}`);
+  }
+  for (let i = 1; i <= 10; i++) {
+    await page.keyboard.press("Shift+Tab");
+    const at = await where();
+    if (at !== "inside") throw new Error(`Shift+Tab ${i} left the window, for ${at}`);
+  }
+  // A change redraws the form; the field keeps focus.
+  await page.focus("#setting-terminalColor");
+  await page.selectOption("#setting-terminalColor", "green");
+  await page.waitForFunction(() => window.__tcc.settings().terminalColor === "green");
+  if ((await page.evaluate(() => document.activeElement?.id)) !== "setting-terminalColor") throw new Error("a change took focus away from the field");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#settings-popup:not(.active)", { state: "attached" });
+  const back = await page.evaluate(() => document.activeElement?.id);
+  if (back !== "settings-btn") throw new Error(`closing SETTINGS left focus on ${back || "nothing"}, not the SETTINGS button`);
+  if (await page.evaluate(() => document.getElementById("main-container").inert)) throw new Error("the page stayed inert after SETTINGS closed");
+  await context.close();
+});
+
+await check("SETTINGS: a change made in another tab is not undone, and a reset this browser does not carry out is reported", async () => {
+  const context = await browser.newContext();
+  const a = await settled(context);
+  // Tab B is not told of tab A's change, as when both change something at the same moment.
+  const b = await context.newPage();
+  await b.addInitScript(() => window.addEventListener("storage", (e) => e.stopImmediatePropagation(), true));
+  await b.goto(BASE);
+  await b.waitForFunction(() => window.__tcc !== undefined);
+  await b.evaluate(() => window.__tcc.settingsReady);
+  await a.click("#settings-btn");
+  await a.fill("#setting-terminalFontSize", "20");
+  await a.press("#setting-terminalFontSize", "Tab");
+  await a.waitForFunction(() => window.__tcc.settings().terminalFontSize === 20);
+  await b.click("#settings-btn");
+  await b.selectOption("#setting-terminalColor", "amber");
+  await b.waitForFunction(() => window.__tcc.settings().terminalColor === "amber");
+  const kept = await b.evaluate(() => JSON.parse(localStorage.getItem("tcc-settings")));
+  if (kept.terminalFontSize !== 20 || kept.terminalColor !== "amber") throw new Error(`tab B undid tab A's change: ${JSON.stringify(kept)}`);
+  // Tab A hears of B's change and shows it at once.
+  await a.waitForFunction(() => window.__tcc.settings().terminalColor === "amber" && window.__tcc.terminalOptions().foreground === "#ffb000");
+
+  // From here this browser refuses to forget anything.
+  await a.evaluate(() => {
+    Storage.prototype.removeItem = () => {
+      throw new DOMException("refused", "SecurityError");
+    };
+  });
+  await a.click("#settings-reset");
+  await a.waitForFunction(() => window.__tcc.settings().terminalFontSize === 14);
+  const said = (await a.textContent("#settings-problems")) ?? "";
+  if (!said.includes("this browser did not forget your settings, so they come back when the page is opened again")) throw new Error(`the failed reset was not reported: ${JSON.stringify(said)}`);
+  await a.reload();
+  await a.waitForFunction(() => window.__tcc !== undefined);
+  await a.evaluate(() => window.__tcc.settingsReady);
+  if ((await a.evaluate(() => window.__tcc.settings().terminalFontSize)) !== 20) throw new Error("the choices did not come back, so the warning was wrong");
+  await context.close();
+});
+
+await check("SETTINGS: a value the site enforces that is not valid still locks the setting, and a site file that fails is named", async () => {
+  const context = await browser.newContext();
+  // Application/JSON: a media type in capitals is still JSON.
+  await context.route("**/tcc-settings.json", (route) =>
+    route.fulfill({ status: 200, contentType: "Application/JSON", body: JSON.stringify({ defaults: { matrixRain: "off" }, enforced: { matrixRain: "sometimes" } }) }),
+  );
+  const page = await settled(context);
+  const sources = await page.evaluate(() => window.__tcc.settingSources());
+  if ((await page.evaluate(() => window.__tcc.settings().matrixRain)) !== "off" || sources.matrixRain !== "held by this site") {
+    throw new Error(`the held setting did not keep the site's default: ${JSON.stringify(sources)}`);
+  }
+  if (await page.evaluate(() => window.__tcc.rainRunning())) throw new Error("the rain runs although the site's default turns it off");
+  await page.click("#settings-btn");
+  if (!(await page.isDisabled("#setting-matrixRain"))) throw new Error("a setting the site enforces could be changed because its value was not valid");
+  if ((await page.textContent("#setting-matrixRain-source")) !== "held by this site (the value it sets is not valid)") throw new Error("the held setting does not say why");
+  if (!((await page.textContent("#settings-problems")) ?? "").includes("matrixRain keeps this site's default and cannot be changed here")) throw new Error("the window does not explain the held setting");
+
+  await context.unroute("**/tcc-settings.json");
+  await context.route("**/tcc-settings.json", (route) => route.fulfill({ status: 500, contentType: "text/plain", body: "down" }));
+  await page.reload();
+  await page.waitForFunction(() => window.__tcc !== undefined);
+  await page.evaluate(() => window.__tcc.settingsReady);
+  await page.click("#settings-btn");
+  const said = (await page.textContent("#settings-problems")) ?? "";
+  if (!said.includes("tcc-settings.json could not be fetched (the site answered 500), so this site's settings are not used")) throw new Error(`a failing site file was passed over in silence: ${JSON.stringify(said)}`);
+  await context.close();
+});
+
+await check("Runner languages: what the runner reports is shown as text, never run as markup", async () => {
+  const context = await browser.newContext();
+  // As if the runner served this page: its token in the page, and a runner that answers with markup in its names.
+  await context.route(
+    (url) => url.pathname === "/" || url.pathname === "/index.html",
+    async (route) => {
+      const response = await route.fetch();
+      const html = (await response.text()).replace("<head>", `<head>\n  <meta name="tcc-runner-token" content="${"t".repeat(32)}">`);
+      await route.fulfill({ response, body: html });
+    },
+  );
+  const languages = [
+    { id: "java", label: 'Java<img src=x onerror="window.__xss=1">', extensions: ["java"], input: "Scanner<b>in</b>", available: true, version: "<script>window.__xss=2</script>21", compiled: true },
+    { id: "rust", label: "Rust<i>x</i>", extensions: ["rs"], input: "read_line", available: false, version: null, compiled: null },
+    { id: "sql", label: "SQL<u>y</u>", extensions: ["sql"], input: "\\prompt", available: false, off: true, version: null, compiled: null },
+  ];
+  await context.route("**/exec/languages", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ platform: "test", languages }) }));
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("        [pageerror]", e.message));
+  await page.goto(BASE);
+  await page.waitForFunction(() => window.__tcc !== undefined);
+  if (!(await page.evaluate(() => window.__tcc.runnerReady))) throw new Error("the stand-in runner was not connected");
+  // Language Info is on the "Upload Your Code" tab.
+  await page.click('[data-tab="custom"]');
+  await page.click("#info-btn");
+  await page.waitForSelector("#runner-language-list li");
+  const list = await page.evaluate(() => {
+    const node = document.getElementById("runner-language-list");
+    return { text: node.textContent, markup: node.querySelectorAll("img, script, b, i, u").length };
+  });
+  if (list.markup !== 0) throw new Error(`the runner's names became ${list.markup} elements`);
+  for (const shown of ['Java<img src=x onerror="window.__xss=1">', "<script>window.__xss=2</script>21", "Scanner<b>in</b>", "Not installed here: Rust<i>x</i>", "Turned off in the runner's settings: SQL<u>y</u>"]) {
+    if (!list.text.includes(shown)) throw new Error(`not shown as text: ${shown}`);
+  }
+  if (await page.evaluate(() => window.__xss)) throw new Error("markup from the runner ran in the page");
+  await context.close();
 });
 
 await browser.close();
