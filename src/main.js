@@ -14,6 +14,21 @@ import { LiveSession } from "./live/session.js";
 import { connectRunner } from "./live/runner.js";
 import { runBatch, batchConfigured, fetchRuntimes } from "./batch.js";
 import { analyze, formatReport } from "./analysis/analyze.js";
+import {
+  BUILT_IN,
+  DEPLOYMENT_FILE,
+  ENFORCED,
+  SITE_DEFAULT,
+  SITE_SETTINGS,
+  TERMINAL_COLORS,
+  changeSetting,
+  describeRange,
+  loadDeployment,
+  motionOn,
+  readSaved,
+  resolveSiteSettings,
+  writeSaved,
+} from "./siteSettings.js";
 import languages from "./data/languages.json";
 
 // The C++ collective is compiled ahead of time; see scripts/build-cpp-wasm.sh.
@@ -40,10 +55,21 @@ let runner = null; // the local runner, when this page was served by it
 let batchQueue = [];
 let batchRunning = false;
 
+// The person's settings (siteSettings.js): what this browser keeps, what the
+// deployment's tcc-settings.json says, and the values those make.
+let rain; // the Matrix rain's { start, stop, running }
+let reducedMotion = null; // the system's "reduce motion" preference, when the browser reports one
+let effectsOn = true;
+let savedSettings = {};
+let deployment = null;
+let settingsProblems = [];
+let siteSettings = resolveSiteSettings();
+
 // ---------------------------------------------------------------- effects
-// Unchanged from the original site.
+// Unchanged from the original site, except that the settings can turn them off.
 
 function triggerGlitch() {
+  if (!effectsOn) return;
   const container = document.querySelector(".main-container");
   if (container) {
     container.classList.add("glitch-effect");
@@ -52,7 +78,7 @@ function triggerGlitch() {
 }
 
 function triggerShake(element) {
-  if (element) {
+  if (element && effectsOn) {
     element.classList.add("shake-effect");
     setTimeout(() => element.classList.remove("shake-effect"), 300);
   }
@@ -80,7 +106,7 @@ function createSpark(x, y) {
 }
 
 function createSparkBurst(element) {
-  if (!element) return;
+  if (!element || !effectsOn) return;
   const rect = element.getBoundingClientRect();
   const centerX = rect.left + rect.width / 2;
   const centerY = rect.top + rect.height / 2;
@@ -399,11 +425,152 @@ function describeRunner() {
     return;
   }
   const found = runner.languages.filter((l) => l.available);
-  const missing = runner.languages.filter((l) => !l.available).map((l) => l.label);
+  const missing = runner.languages.filter((l) => !l.available && !l.off).map((l) => l.label);
+  const off = runner.languages.filter((l) => l.off).map((l) => l.label);
   status.textContent = `The local runner is connected. Found on this computer: ${found.length} of ${runner.languages.length}.`;
   list.innerHTML =
     found.map((l) => `<li><strong>${l.label}</strong> — ${l.version}; reads ${l.input}</li>`).join("") +
-    (missing.length ? `<li>Not installed here: ${missing.join(", ")}</li>` : "");
+    (missing.length ? `<li>Not installed here: ${missing.join(", ")}</li>` : "") +
+    (off.length ? `<li>Turned off in the runner's settings: ${off.join(", ")}</li>` : "");
+}
+
+// --------------------------------------------------------------- settings
+
+/** localStorage, or null where the browser does not offer it to this page. */
+function browserStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Put the current settings into effect: terminal, editors, rain and effects. */
+function applySiteSettings() {
+  const values = siteSettings.values;
+  terminal.configure({
+    fontSize: values.terminalFontSize,
+    colors: TERMINAL_COLORS[values.terminalColor],
+    scrollback: values.scrollback,
+    cursorBlink: values.cursorBlink,
+  });
+  // Without a choice the stylesheet's sizes apply, which shrink on small screens.
+  const root = document.documentElement;
+  const editorSet = siteSettings.sources.editorFontSize !== BUILT_IN;
+  root.classList.toggle("tcc-editor-size-set", editorSet);
+  if (editorSet) root.style.setProperty("--tcc-editor-font-size", `${values.editorFontSize}px`);
+  else root.style.removeProperty("--tcc-editor-font-size");
+  const reduced = Boolean(reducedMotion?.matches);
+  if (motionOn(values.matrixRain, reduced)) rain.start();
+  else rain.stop();
+  effectsOn = motionOn(values.effects, reduced);
+}
+
+const CHOICE_NAMES = {
+  auto: "auto (still when the system asks for less motion)",
+  on: "on",
+  off: "off",
+};
+
+const SOURCE_NAMES = {
+  [BUILT_IN]: "built-in",
+  [SITE_DEFAULT]: "this site's default",
+  yours: "yours",
+  [ENFORCED]: "set by this site",
+};
+
+function settingsChanged() {
+  siteSettings = resolveSiteSettings({ deployment, saved: savedSettings });
+  applySiteSettings();
+  renderSettingsForm();
+}
+
+function showSettingsProblems(extra = []) {
+  const box = $("settings-problems");
+  const all = [...settingsProblems, ...siteSettings.problems, ...extra];
+  box.hidden = all.length === 0;
+  box.textContent = all.length ? `Not used: ${all.join("; ")}.` : "";
+}
+
+function changeFromForm(setting, input) {
+  const raw = setting.kind === "bool" ? input.checked : input.value;
+  try {
+    savedSettings = changeSetting(savedSettings, setting.key, raw, siteSettings);
+  } catch (error) {
+    renderSettingsForm();
+    showSettingsProblems([error.message]);
+    return;
+  }
+  const kept = writeSaved(browserStorage(), savedSettings);
+  settingsChanged();
+  if (!kept) showSettingsProblems(["this browser did not keep the change, so it lasts until the page is closed"]);
+}
+
+/** The form in the SETTINGS window, drawn from SITE_SETTINGS. */
+function renderSettingsForm() {
+  const form = $("settings-form");
+  if (!form) return;
+  form.replaceChildren(
+    ...SITE_SETTINGS.map((setting) => {
+      const row = document.createElement("label");
+      row.className = "settings-row";
+      const name = document.createElement("span");
+      name.className = "settings-label";
+      name.textContent = setting.label;
+      let input;
+      if (setting.kind === "choice") {
+        input = document.createElement("select");
+        for (const choice of setting.choices) {
+          const option = document.createElement("option");
+          option.value = choice;
+          option.textContent = CHOICE_NAMES[choice] ?? choice;
+          input.append(option);
+        }
+        input.value = siteSettings.values[setting.key];
+      } else if (setting.kind === "bool") {
+        input = document.createElement("input");
+        input.type = "checkbox";
+        input.checked = siteSettings.values[setting.key];
+      } else {
+        input = document.createElement("input");
+        input.type = "number";
+        input.min = String(setting.min);
+        input.max = String(setting.max);
+        input.step = "1";
+        input.value = String(siteSettings.values[setting.key]);
+        input.title = `Takes ${describeRange(setting)}.`;
+      }
+      input.id = `setting-${setting.key}`;
+      input.name = setting.key;
+      input.disabled = siteSettings.locked.includes(setting.key);
+      input.addEventListener("change", () => changeFromForm(setting, input));
+      const source = document.createElement("span");
+      source.className = "settings-source";
+      source.id = `setting-${setting.key}-source`;
+      source.textContent = SOURCE_NAMES[siteSettings.sources[setting.key]] ?? siteSettings.sources[setting.key];
+      row.append(name, input, source);
+      return row;
+    }),
+  );
+  showSettingsProblems();
+}
+
+/** Read what this browser keeps now, and the deployment's file when it answers. */
+function startSettings() {
+  reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
+  const kept = readSaved(browserStorage());
+  savedSettings = kept.saved;
+  if (kept.problem) settingsProblems.push(kept.problem);
+  siteSettings = resolveSiteSettings({ saved: savedSettings });
+  applySiteSettings();
+  reducedMotion?.addEventListener?.("change", applySiteSettings);
+  return loadDeployment(window.fetch.bind(window), new URL(DEPLOYMENT_FILE, document.baseURI).href).then((loaded) => {
+    deployment = loaded.deployment;
+    if (loaded.problem) settingsProblems.push(loaded.problem);
+    settingsChanged();
+    for (const problem of [...settingsProblems, ...siteSettings.problems]) console.warn(`[settings] ${problem} (not used)`);
+    return siteSettings.values;
+  });
 }
 
 function updateSupportedLine() {
@@ -438,9 +605,11 @@ async function fillLanguagePopup() {
 // --------------------------------------------------------------- startup
 
 function initializeApp() {
-  initMatrix();
+  // Started, or not, by the settings below.
+  rain = initMatrix({ start: false });
 
   terminal = createTerminal($("output-display"));
+  const settingsReady = startSettings();
   turtle = createTurtleWindow({
     root: $("turtle-window"),
     canvas: $("turtle-canvas"),
@@ -502,6 +671,28 @@ function initializeApp() {
     if (e.target === $("info-popup")) $("info-popup").classList.remove("active");
   });
 
+  const closeSettings = () => $("settings-popup").classList.remove("active");
+  $("settings-btn").addEventListener("click", () => {
+    triggerShake($("settings-btn"));
+    renderSettingsForm();
+    $("settings-popup").classList.add("active");
+    $("settings-form").querySelector("input:not(:disabled), select:not(:disabled)")?.focus();
+  });
+  $("close-settings").addEventListener("click", closeSettings);
+  // Each field applies on change; there is nothing to submit.
+  $("settings-form").addEventListener("submit", (e) => e.preventDefault());
+  $("settings-popup").addEventListener("click", (e) => {
+    if (e.target === $("settings-popup")) closeSettings();
+  });
+  $("settings-popup").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeSettings();
+  });
+  $("settings-reset").addEventListener("click", () => {
+    savedSettings = {};
+    writeSaved(browserStorage(), savedSettings);
+    settingsChanged();
+  });
+
   $("close-terminal").addEventListener("click", () => {
     triggerShake($("close-terminal"));
     if (session.running) session.interrupt();
@@ -554,6 +745,11 @@ function initializeApp() {
     isolated: session.available,
     status: () => $("output-status").textContent,
     runnerReady,
+    settingsReady,
+    settings: () => ({ ...siteSettings.values }),
+    settingSources: () => ({ ...siteSettings.sources }),
+    terminalOptions: () => terminal.settings(),
+    rainRunning: () => rain.running(),
   });
 
   console.log("%c CODING TERMINAL COLLECTIVE", "color: #0ff; font-size: 20px; font-weight: bold;");

@@ -2,7 +2,7 @@
 /**
  * live.e2e.mjs — drives the built site in headless Chromium and checks the
  * things unit tests cannot: real blocking input, Ctrl+C, typewriter pacing,
- * the turtle window, the C++ binary in a worker, and ANALYZE.
+ * the turtle window, the C++ binary in a worker, ANALYZE, and SETTINGS.
  *
  *   npm run build && npm run preview   (in one terminal)
  *   npm run test:e2e                   (in another)
@@ -300,6 +300,46 @@ await check("ANALYZE: Ruff and Lizard report on the Python collective, no networ
   if (external.length) throw new Error(`analysis made external requests: ${external.join(", ")}`);
   void at;
   await page.close();
+});
+
+await check("SETTINGS: the site's defaults apply, your change is kept after a reload, and a value the site enforces is locked", async () => {
+  // What a deployment's tcc-settings.json would say, served for this page only.
+  const context = await browser.newContext();
+  await context.route("**/tcc-settings.json", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ defaults: { terminalFontSize: 18 }, enforced: { matrixRain: "off" } }) }),
+  );
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("        [pageerror]", e.message));
+  await page.goto(BASE);
+  await page.waitForFunction(() => window.__tcc !== undefined);
+  await page.evaluate(() => window.__tcc.settingsReady);
+  let settings = await page.evaluate(() => window.__tcc.settings());
+  if (settings.terminalFontSize !== 18) throw new Error(`the site's default text size was not used: ${settings.terminalFontSize}`);
+  if ((await page.evaluate(() => window.__tcc.terminalOptions())).fontSize !== 18) throw new Error("the terminal did not take the site's text size");
+  if (await page.evaluate(() => window.__tcc.rainRunning())) throw new Error("the rain runs although the site turned it off");
+
+  await page.click("#settings-btn");
+  await page.waitForSelector("#settings-popup.active");
+  if (!(await page.isDisabled("#setting-matrixRain"))) throw new Error("the enforced setting can be changed");
+  if ((await page.textContent("#setting-matrixRain-source")) !== "set by this site") throw new Error("the enforced setting does not say who set it");
+  await page.fill("#setting-terminalFontSize", "22");
+  await page.press("#setting-terminalFontSize", "Tab");
+  await page.selectOption("#setting-terminalColor", "amber");
+  await page.waitForFunction(() => window.__tcc.terminalOptions().fontSize === 22 && window.__tcc.terminalOptions().foreground === "#ffb000");
+
+  await page.reload();
+  await page.waitForFunction(() => window.__tcc !== undefined);
+  await page.evaluate(() => window.__tcc.settingsReady);
+  settings = await page.evaluate(() => window.__tcc.settings());
+  const sources = await page.evaluate(() => window.__tcc.settingSources());
+  if (settings.terminalFontSize !== 22 || sources.terminalFontSize !== "yours") throw new Error(`your text size was not kept: ${JSON.stringify({ settings, sources })}`);
+  if (settings.terminalColor !== "amber") throw new Error("your color was not kept");
+  if (settings.matrixRain !== "off" || sources.matrixRain !== "set by this site") throw new Error("the site's enforced value did not hold");
+
+  await page.click("#settings-btn");
+  await page.click("#settings-reset");
+  await page.waitForFunction(() => window.__tcc.settings().terminalFontSize === 18);
+  await context.close();
 });
 
 await browser.close();

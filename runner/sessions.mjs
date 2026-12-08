@@ -19,8 +19,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { createHash, randomBytes } from "node:crypto";
-import { normalizeLanguage } from "./languages.mjs";
+import { LANGUAGES, normalizeLanguage } from "./languages.mjs";
 
+/** The runner's limits when its settings change none (see settings.mjs). */
 export const DEFAULT_LIMITS = {
   maxSessions: 4,
   maxSourceBytes: 1_000_000,
@@ -73,10 +74,31 @@ export class SessionError extends Error {
   }
 }
 
+/** A size the way the runner reports it: "4 MB", "50 KB". */
+export function formatBytes(bytes) {
+  if (bytes >= 1e6) return `${Number((bytes / 1e6).toFixed(1))} MB`;
+  return `${Number((bytes / 1e3).toFixed(1))} KB`;
+}
+
+/**
+ * The limits, checked. A limit that is not a positive number would turn a
+ * timer into "now" or a cap into "nothing", so it stops the runner instead.
+ */
+export function checkLimits(limits) {
+  const merged = { ...DEFAULT_LIMITS, ...limits };
+  for (const [name, value] of Object.entries(merged)) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+      throw new RangeError(`The runner's ${name} limit must be a positive number, not ${JSON.stringify(value)}.`);
+    }
+  }
+  if (!Number.isInteger(merged.maxSessions)) throw new RangeError(`The runner's maxSessions limit must be a whole number, not ${merged.maxSessions}.`);
+  return merged;
+}
+
 export class Sessions {
   constructor(toolchains, limits = {}) {
     this.toolchains = toolchains;
-    this.limits = { ...DEFAULT_LIMITS, ...limits };
+    this.limits = checkLimits(limits);
     this.sessions = new Map();
   }
 
@@ -93,6 +115,10 @@ export class Sessions {
   async start({ language, code }) {
     const id = normalizeLanguage(language);
     const hit = this.toolchains.get(id);
+    if (!hit && this.toolchains.off?.has(id)) {
+      const label = LANGUAGES.find((entry) => entry.id === id)?.label ?? id;
+      throw new SessionError(422, `${label} is turned off in this runner's settings.`);
+    }
     if (!hit) {
       throw new SessionError(422, `No ${language || "such"} toolchain was found on this computer.`);
     }
@@ -187,7 +213,7 @@ export class Sessions {
       const text = decoders[type].write(chunk);
       if (text) this.emit(session, type, text);
       if (session.outputBytes > this.limits.maxOutputBytes) {
-        this.stop(session, `stopped: more than ${Math.round(this.limits.maxOutputBytes / 1e6)} MB of output`);
+        this.stop(session, `stopped: more than ${formatBytes(this.limits.maxOutputBytes)} of output`);
       }
     };
     child.stdout.on("data", take("out"));

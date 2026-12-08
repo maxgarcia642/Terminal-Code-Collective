@@ -233,11 +233,94 @@ be given to one runner.
 starts. Keystone shows you each program before it runs and runs it only when
 you say yes, and it offers no runs while its Offline mode is on.
 
+## Settings
+
+Everything above has a built-in value, kept in the code, and the runner and the
+page behave exactly as before until somebody changes one.
+
+### The runner
+
+Every flag is also a setting (`runner/settings.mjs`). The strongest place that
+names a setting wins:
+
+```
+built-in < policy "defaults" < settings file < TCC_RUNNER_* variable < flag < policy "enforced"
+```
+
+```bash
+npm run runner -- --help             # every option, what it takes, its built-in value and variable
+npm run runner -- --print-config     # every setting's value and where it came from (--json too)
+npm run runner -- --max-sessions 8 --languages python,java,c --cpp-standard c++20
+```
+
+The settings file is `~/.terminal-code-collective/settings.json`, or the file
+named with `--config` or `TCC_CONFIG`:
+
+```json
+{
+  "maxSessions": 8,
+  "runMinutes": 30,
+  "pythonCommand": "C:/Python312/python.exe",
+  "execOrigins": ["http://localhost:4173"]
+}
+```
+
+| Setting | Built-in | What it does |
+|---|---|---|
+| `port` | 8787 | the port on 127.0.0.1 (0: any free one); `TCC_RUNNER_PORT` as before |
+| `maxSessions` | 4 | programs running at once |
+| `runMinutes` / `idleMinutes` / `compileSeconds` | 60 / 15 / 120 | when a program, an idle program and a compiler are stopped |
+| `maxSourceBytes` / `maxOutputBytes` / `maxStdinBytes` | 1,000,000 / 4,000,000 / 65,536 | the largest program, its output, one typed line; a request may be the source limit plus 48 KB |
+| `languages` | all | the languages offered; one left out is reported as turned off, not as missing |
+| `pythonCommand`, `javaCommand`, `javacCommand`, `cCommand`, `cppCommand`, `rustcCommand` | empty (look for one) | the toolchain to use; when named, it is the only one tried, and the runner says if it does not answer |
+| `cStandard` / `cppStandard` / `rustEdition` | c17 / c++17 / 2021 | passed as `-std=` (MSVC: `/std:`) and `--edition` |
+| `workspaces`, `allowOrigins`, `execOrigins` | off | the same as `--workspaces`, `--allow-origin`, `--allow-exec-origin` |
+
+**For whoever runs the computer**, a policy file sets what everyone starts
+from (`defaults`) and what nobody can change (`enforced`):
+
+- Windows: `%ProgramData%\terminal-code-collective\policy.json`
+- macOS: `/Library/Application Support/terminal-code-collective/policy.json`
+- elsewhere: `/etc/terminal-code-collective/policy.json`
+- and `TCC_POLICY` may name one more, weaker than the machine's.
+
+```json
+{ "defaults": { "maxSessions": 2 }, "enforced": { "execOrigins": [], "workspaces": "" } }
+```
+
+A flag that asks for something the policy enforces stops the runner with exit
+code 2 and says why ("the administrator's policy sets execOrigins to (none),
+so it cannot be http://localhost:4173"). A file or variable that does is passed
+over, and so is any value that is not valid: the runner names it at start
+("settings: ... (not used)") and uses the next place down. A flag with a value
+that is not valid, or an option the runner does not have, stops it.
+`TCC_RUNNER_TOKEN`, when set, must be 16 to 256 letters, digits, `-` or `_`,
+since the page carries it. `GET /exec/languages` reports every limit in force.
+
+### The page
+
+**SETTINGS** in the terminal's header changes the terminal's text size and
+color, the lines it keeps, the cursor blink, the editors' text size, the Matrix
+rain and the glitch, shake and sparks. Your choices are kept in this browser
+(`src/siteSettings.js`). The rain and the effects are on `auto` unless you
+choose: they stay still when your system asks for reduced motion.
+
+Whoever deploys the site may put a `tcc-settings.json` next to `index.html`
+(in `public/` before a build, or in `dist/`):
+
+```json
+{ "defaults": { "terminalFontSize": 16 }, "enforced": { "matrixRain": "off" } }
+```
+
+The strongest place wins: built-in < the site's defaults < yours < the site's
+enforced values, which the window shows locked. Without the file, nothing
+changes.
+
 ## Tests
 
 ```bash
-npm test                 # strict type-check + 188 unit tests
-npm run test:e2e         # 13 checks in headless Chromium against a preview (needs Playwright)
+npm test                 # strict type-check + 223 unit tests
+npm run test:e2e         # 14 checks in headless Chromium against a preview (needs Playwright)
 npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
 
@@ -249,13 +332,15 @@ npm run build && npm run test:matrix   # all 46 coursework programs, typed throu
 | Workspace mode: only the named origin, nothing outside the workspace or in its closed parts (also through a link), edits exact and undoable, only listed checks with checked words, time limits, one level deep | `tests/unit/workspace.test.js` |
 | Connectors: started only when asked, only listed tools of listed servers, arguments checked before the server sees them, text only and limited, a changed tool withheld, no secrets and one level of depth for the server, no questions answered but ping, a server that hangs, floods or dies dealt with, `.cmd` shims given plain words only | `tests/unit/connectors.test.js` (with a fake MCP server written by the test) |
 | Runs for another page: only the origin named with `--allow-exec-origin`, with headers for exactly it, still behind the token and the loopback Host; a run's output, exit code and refusals readable by it; `--allow-origin` alone opens no `/exec`; a malformed origin stops the start | `tests/unit/execorigin.test.js` |
+| The runner's settings: built-in values unchanged, each place beating the one below, the policy enforcing and a flag against it refused, bad values passed over and named, every limit, language, command, standard and edition reaching the runner, and a token that could change the page refused | `tests/unit/settings.test.js` |
+| The page's settings: built-in values matching the old look, the site's defaults, yours, the site's enforced values, a browser that keeps nothing | `tests/unit/sitesettings.test.js` |
 | The WebAssembly C++ matches a native build on both tools (g++, clang++ or MSVC), and exits cleanly on end of input | `tests/unit/wasi.test.js` |
 | The site embeds the canonical coursework exactly, not a rewrite, and the generated files name no folder of the machine that made them | `tests/unit/codedata.test.js` |
 | Router failover, circuit breaker, timeouts, request validation, CORS, rate limit (hosted engine) | `tests/unit/router.test.ts` |
 | Stdin channel encoding, end of input, interrupt semantics, interruptible sleep | `tests/unit/channel.test.js` |
 | Turtle stand-in geometry, text, timers and mainloop | `tests/unit/turtle.test.js` |
 | Ruff catches the D2 pattern; the repaired collective is clean | `tests/unit/analysis.test.js` |
-| Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, Brainfuck, ANALYZE without network | `tests/e2e/live.e2e.mjs` |
+| Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, Brainfuck, ANALYZE without network, SETTINGS kept after a reload with a site's value locked | `tests/e2e/live.e2e.mjs` |
 
 Measured on Windows 11 with Python 3.12, JDK 21, MSVC 2022, Rust 1.98 and
 Node 24 (21 November 2026): 87 of 87, 13 of 13, and 53 of 53. A toolchain that
@@ -270,7 +355,12 @@ With runs for another page (3 December 2026, version 3.1.0) they are 187 of
 187; six of the eight new tests fail on the runner before the change, and the
 other two check that nothing else was opened. With the check that the
 generated files name no folder of the machine that made them (also 3 December;
-it fails on the files as they were) they are 188 of 188.
+it fails on the files as they were) they are 188 of 188. With settings
+(8 December 2026, version 3.2.0) the unit tests are 223 of 223, the browser
+checks 14 of 14, and the coursework matrix 52 of 53: python-11 is a game in
+which the computer chooses at random, and the two native runs it is compared
+with chose alike that time while the page did not. Run alone three times
+afterwards, it passed each time as a program whose output varies.
 
 ## ANALYZE
 
@@ -305,7 +395,8 @@ src/terminal.js     xterm.js with a small line editor (echo, Backspace, Enter, ^
 src/codeData.js     GENERATED from collectives/ — do not edit
 src/data/           the language list the site claims
 public/wasm/        the compiled C++ collective and its BUILDINFO.json
-runner/             the local runner: languages, sessions, and workspace mode (workspaces.mjs)
+runner/             the local runner: languages, sessions, settings, and workspace mode (workspaces.mjs)
+src/siteSettings.js the page's settings: built-in values, the site's file, yours
 supabase/functions/ tier 2: edge function and the shared router
 backend/            docker compose for Piston, Judge0, Caddy, Uptime Kuma
 scripts/            asset setup, code generation, sync, wasm build, language check

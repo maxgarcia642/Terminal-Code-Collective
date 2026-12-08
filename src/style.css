@@ -1462,6 +1462,70 @@ body {
   opacity: 0.8;
 }
 
+/* The editor text size chosen in SETTINGS. Without a choice, the sizes above
+   apply, including the smaller ones for small screens. */
+.tcc-editor-size-set .cm-editor {
+  font-size: var(--tcc-editor-font-size);
+}
+
+.settings-form {
+  display: grid;
+  gap: 14px;
+  margin: 16px 0;
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 2px 12px;
+}
+
+.settings-row input[type="number"],
+.settings-row select {
+  background: #000;
+  color: #ffcc00;
+  border: 1px solid #ffcc00;
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-family: inherit;
+  font-size: 14px;
+  width: 12em;
+}
+
+.settings-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: #ffcc00;
+  justify-self: start;
+}
+
+.settings-row input:disabled,
+.settings-row select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.settings-source {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.settings-reset {
+  padding: 6px 14px;
+  background: rgba(255, 204, 0, 0.15);
+  border: 1px solid #ffcc00;
+  border-radius: 4px;
+  color: #ffcc00;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.settings-reset:hover {
+  background: rgba(255, 204, 0, 0.3);
+}
+
 @media (max-width: 720px) {
   .header-actions {
     flex-wrap: wrap;

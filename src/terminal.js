@@ -112,6 +112,24 @@ export function createTerminal(container) {
       line = "";
     },
     focus: () => term.focus(),
+    /**
+     * The person's settings (siteSettings.js): text size, text color, lines
+     * kept and cursor blink. `colors` is one of TERMINAL_COLORS.
+     */
+    configure({ fontSize, colors, scrollback, cursorBlink }) {
+      term.options.fontSize = fontSize;
+      term.options.theme = { ...THEME, ...colors };
+      term.options.scrollback = scrollback;
+      term.options.cursorBlink = cursorBlink;
+      refit();
+    },
+    /** The options in force, for the end-to-end tests. */
+    settings: () => ({
+      fontSize: term.options.fontSize,
+      foreground: term.options.theme?.foreground,
+      scrollback: term.options.scrollback,
+      cursorBlink: term.options.cursorBlink,
+    }),
     /** While true, keystrokes are collected into lines for the running program. */
     setAccepting(on) {
       accepting = on;

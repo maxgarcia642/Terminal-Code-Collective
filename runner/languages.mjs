@@ -54,6 +54,18 @@ function firstWorking(candidates) {
   return null;
 }
 
+/**
+ * The command a setting names (pythonCommand and the like), and nothing else:
+ * when it does not answer, the language is missing and `problems` says why,
+ * instead of another toolchain being used in its place.
+ */
+function given(command, args, key, problems) {
+  const version = probe(command, args);
+  if (version !== null) return { command, version };
+  problems.push(`${key} ${command} did not answer to ${args.join(" ")}`);
+  return null;
+}
+
 /** Visual Studio's environment script, found through vswhere; null when absent. */
 function findVcvars() {
   if (!WINDOWS) return null;
@@ -85,21 +97,57 @@ function nodeMajorMinor(command) {
   return m ? { version: v, major: Number(m[1]), minor: Number(m[2]) } : null;
 }
 
-/** Find a C or C++ compiler. `cxx` picks the C++ driver. */
-function detectNative(cxx) {
+/** The standards a program is compiled to when the settings name none. */
+export const DEFAULT_C_STANDARD = "c17";
+export const DEFAULT_CPP_STANDARD = "c++17";
+export const DEFAULT_RUST_EDITION = "2021";
+
+/**
+ * Find a C or C++ compiler. `cxx` picks the C++ driver. A compiler named in
+ * the settings (cCommand, cppCommand) must take gcc's options; Visual Studio's
+ * cl is found through vswhere instead, since it needs its environment script.
+ */
+function detectNative(cxx, options = {}, problems = []) {
+  const key = cxx ? "cppCommand" : "cCommand";
+  const chosen = cxx ? options.commands?.cpp : options.commands?.c;
+  const std = (cxx ? options.cppStandard : options.cStandard) || (cxx ? DEFAULT_CPP_STANDARD : DEFAULT_C_STANDARD);
+  if (chosen && /(^|[\\/])cl(\.exe)?$/i.test(chosen)) {
+    problems.push(`${key} ${chosen}: Visual Studio's cl is found by itself, so leave ${key} empty to use it`);
+  } else if (chosen) {
+    const tool = given(chosen, ["--version"], key, problems);
+    return tool ? { kind: "gnu", ...tool, std } : null;
+  }
   const gnu = firstWorking(cxx ? [["g++", "--version"], ["clang++", "--version"]] : [["gcc", "--version"], ["clang", "--version"]]);
-  if (gnu) return { kind: "gnu", ...gnu };
+  if (gnu) return { kind: "gnu", ...gnu, std };
   const vs = findVcvars();
-  if (vs) return { kind: "msvc", command: "cl", vcvars: vs.vcvars, version: `MSVC (${vs.base.split(/[\\/]/).slice(-2).join(" ")})` };
+  if (vs) return { kind: "msvc", command: "cl", vcvars: vs.vcvars, version: `MSVC (${vs.base.split(/[\\/]/).slice(-2).join(" ")})`, std };
   return null;
 }
 
+/**
+ * cl's switch for a C++ standard. It has none below C++14, and one switch,
+ * /std:c++latest, for everything after C++20.
+ */
+export function msvcCppSwitch(std) {
+  const plain = std.replace(/^gnu/, "c");
+  return { "c++11": "/std:c++14", "c++14": "/std:c++14", "c++17": "/std:c++17", "c++20": "/std:c++20" }[plain] ?? "/std:c++latest";
+}
+
+/**
+ * cl's switch for a C standard, or null: cl compiles C in its own mode unless
+ * told C11 or the latest. C17, the default, has always been compiled that way.
+ */
+export function msvcCSwitch(std) {
+  return { c11: "/std:c11", gnu11: "/std:c11", c2x: "/std:clatest", c23: "/std:clatest", gnu2x: "/std:clatest", gnu23: "/std:clatest" }[std] ?? null;
+}
+
 function nativePlan(tool, source, cxx) {
+  const std = tool.std ?? (cxx ? DEFAULT_CPP_STANDARD : DEFAULT_C_STANDARD);
   if (tool.kind === "gnu") {
     return {
       compile: {
         command: tool.command,
-        args: [...(cxx ? ["-std=c++17"] : ["-std=c17"]), "-O1", "-o", EXE, source, ...(cxx ? ["-x", "c++", UNBUFFER] : [UNBUFFER]), ...(cxx ? [] : ["-lm"])],
+        args: [`-std=${std}`, "-O1", "-o", EXE, source, ...(cxx ? ["-x", "c++", UNBUFFER] : [UNBUFFER]), ...(cxx ? [] : ["-lm"])],
       },
       run: { command: `./${EXE}`, args: [], local: true },
     };
@@ -107,7 +155,7 @@ function nativePlan(tool, source, cxx) {
   // MSVC: the environment script and the compiler run from one generated .cmd.
   // _USE_MATH_DEFINES gives M_PI, which the GNU and LLVM libraries define
   // without being asked; it is a command-line switch, not an edit.
-  const flags = cxx ? "/EHsc /std:c++17 /TP" : "/TC";
+  const flags = cxx ? `/EHsc ${msvcCppSwitch(std)} /TP` : [msvcCSwitch(std), "/TC"].filter(Boolean).join(" ");
   return {
     script: {
       name: "build.cmd",
@@ -124,8 +172,10 @@ function nativePlan(tool, source, cxx) {
 }
 
 /**
- * The table. `detect()` returns { version, ...tool } or null. `plan(tool)`
- * returns { file, compile?, script?, run, env? }.
+ * The table. `detect(options, problems)` returns { version, ...tool } or null;
+ * `options` is what toolchainOptions() in settings.mjs makes of the settings,
+ * and a command it names is the only one tried. `plan(tool)` returns
+ * { file, compile?, script?, run, env? }.
  */
 export const LANGUAGES = [
   {
@@ -133,7 +183,10 @@ export const LANGUAGES = [
     label: "Python",
     extensions: ["py"],
     input: "input()",
-    detect: () => firstWorking(WINDOWS ? [["python", "--version"], ["python3", "--version"]] : [["python3", "--version"], ["python", "--version"]]),
+    detect: (options = {}, problems = []) =>
+      options.commands?.python
+        ? given(options.commands.python, ["--version"], "pythonCommand", problems)
+        : firstWorking(WINDOWS ? [["python", "--version"], ["python3", "--version"]] : [["python3", "--version"], ["python", "--version"]]),
     plan: (tool) => ({
       file: "main.py",
       run: { command: tool.command, args: ["-u", "main.py"] },
@@ -169,10 +222,11 @@ export const LANGUAGES = [
     label: "Java",
     extensions: ["java"],
     input: "Scanner(System.in)",
-    detect: () => {
-      const javac = firstWorking([["javac", "-version"]]);
-      const java = firstWorking([["java", "-version"]]);
-      return javac && java ? { command: "java", javac: "javac", version: javac.version } : null;
+    detect: (options = {}, problems = []) => {
+      const named = options.commands ?? {};
+      const javac = named.javac ? given(named.javac, ["-version"], "javacCommand", problems) : firstWorking([["javac", "-version"]]);
+      const java = named.java ? given(named.java, ["-version"], "javaCommand", problems) : firstWorking([["java", "-version"]]);
+      return javac && java ? { command: java.command, javac: javac.command, version: javac.version } : null;
     },
     // Compile, then run the class that declares main. The file takes the name of
     // the public class, as javac requires; with no public class it is Main.java.
@@ -193,7 +247,7 @@ export const LANGUAGES = [
     label: "C",
     extensions: ["c"],
     input: "scanf / fgets",
-    detect: () => detectNative(false),
+    detect: (options, problems) => detectNative(false, options, problems),
     plan: (tool) => ({ file: "main.c", ...nativePlan(tool, "main.c", false) }),
   },
   {
@@ -201,7 +255,7 @@ export const LANGUAGES = [
     label: "C++",
     extensions: ["cpp", "cc", "cxx"],
     input: "cin",
-    detect: () => detectNative(true),
+    detect: (options, problems) => detectNative(true, options, problems),
     plan: (tool) => ({ file: "main.cpp", ...nativePlan(tool, "main.cpp", true) }),
   },
   {
@@ -209,10 +263,13 @@ export const LANGUAGES = [
     label: "Rust",
     extensions: ["rs"],
     input: "stdin().read_line",
-    detect: () => firstWorking([["rustc", "--version"]]),
+    detect: (options = {}, problems = []) => {
+      const tool = options.commands?.rustc ? given(options.commands.rustc, ["--version"], "rustcCommand", problems) : firstWorking([["rustc", "--version"]]);
+      return tool ? { ...tool, edition: options.rustEdition || DEFAULT_RUST_EDITION } : null;
+    },
     plan: (tool) => ({
       file: "main.rs",
-      compile: { command: tool.command, args: ["--edition", "2021", "-o", EXE, "main.rs"] },
+      compile: { command: tool.command, args: ["--edition", tool.edition ?? DEFAULT_RUST_EDITION, "-o", EXE, "main.rs"] },
       run: { command: WINDOWS ? EXE : `./${EXE}`, args: [], local: true },
     }),
   },
@@ -249,13 +306,28 @@ export function normalizeLanguage(name) {
   return ALIASES[key] ?? key;
 }
 
-/** Probe every toolchain once. Returns a Map of id -> { language, tool }. */
-export function detectAll() {
+/**
+ * Probe every toolchain once. Returns a Map of id -> { language, tool }.
+ *
+ * `options.languages` lists the languages to offer (all when absent); the
+ * others are not probed, and the map's `off` set names them. The map's
+ * `problems` list says which command named in the settings did not answer.
+ */
+export function detectAll(options = {}) {
   const found = new Map();
+  const wanted = options.languages ?? LANGUAGES.map((language) => language.id);
+  const off = new Set();
+  const problems = [];
   for (const language of LANGUAGES) {
-    const tool = language.detect();
+    if (!wanted.includes(language.id)) {
+      off.add(language.id);
+      continue;
+    }
+    const tool = language.detect(options, problems);
     if (tool) found.set(language.id, { language, tool });
   }
+  Object.defineProperty(found, "off", { value: off });
+  Object.defineProperty(found, "problems", { value: problems });
   return found;
 }
 
@@ -268,6 +340,8 @@ export function describe(found) {
       extensions: language.extensions,
       input: language.input,
       available: Boolean(hit),
+      // Turned off in the settings, as opposed to not installed.
+      ...(found.off?.has(language.id) ? { off: true } : {}),
       version: hit ? hit.tool.version : null,
       compiled: hit ? Boolean(language.plan(hit.tool, "").compile) : null,
     };
