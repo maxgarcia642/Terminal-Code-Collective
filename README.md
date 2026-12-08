@@ -150,7 +150,7 @@ working inside one can widen its own permissions:
 | Undo the last edit of a file, or every edit since it started; show `git diff` when the folder is a git checkout | Touch a file it did not edit, commit, push, or leave the folder: paths are checked as written and again after links are followed |
 
 Who may call `/work`: the same rules as `/exec` (this loopback address, this
-launch's token, JSON, 1 MB), and in addition each origin you name with
+launch's token, JSON), with requests of up to 1 MiB, and in addition each origin you name with
 `--allow-origin`, which then gets cross-origin headers for exactly that origin.
 `/exec` gains nothing from the flag.
 
@@ -270,30 +270,45 @@ named with `--config` or `TCC_CONFIG`:
 | `port` | 8787 | the port on 127.0.0.1 (0: any free one); `TCC_RUNNER_PORT` as before |
 | `maxSessions` | 4 | programs running at once |
 | `runMinutes` / `idleMinutes` / `compileSeconds` | 60 / 15 / 120 | when a program, an idle program and a compiler are stopped |
-| `maxSourceBytes` / `maxOutputBytes` / `maxStdinBytes` | 1,000,000 / 4,000,000 / 65,536 | the largest program, its output, one typed line; a request may be the source limit plus 48 KB |
+| `maxSourceBytes` / `maxOutputBytes` / `maxStdinBytes` | 1,000,000 / 4,000,000 / 65,536 | the largest program, its output, one typed line. Each request is read only up to what it carries allows: a program six times the source limit plus 4 KB, a line of input six times the input limit plus 4 KB (JSON may write one byte as six), eof and kill 16 KB |
 | `languages` | all | the languages offered; one left out is reported as turned off, not as missing |
-| `pythonCommand`, `javaCommand`, `javacCommand`, `cCommand`, `cppCommand`, `rustcCommand` | empty (look for one) | the toolchain to use; when named, it is the only one tried, and the runner says if it does not answer |
-| `cStandard` / `cppStandard` / `rustEdition` | c17 / c++17 / 2021 | passed as `-std=` (MSVC: `/std:`) and `--edition` |
+| `pythonCommand`, `javaCommand`, `javacCommand`, `cCommand`, `cppCommand`, `rustcCommand` | empty (look for one) | the toolchain to use; when named, it is the only one tried, and the runner says if it does not answer. A path is made whole from the folder of the file that names it (from where the runner starts, for a flag or a variable); a bare name is looked up on PATH. `cl` alone names Visual Studio's compiler, found through vswhere; a path to `cl.exe` is refused, since it cannot run without Visual Studio's environment |
+| `cStandard` / `cppStandard` / `rustEdition` | c17 / c++17 / 2021 | passed as `-std=` (MSVC: `/std:`) and `--edition`. Visual Studio's cl takes c11 (`/std:c11`), c2x and c23 (`/std:clatest`), and c17 as its own C mode, as before; it has no switch for c89 or c99, so C is not offered with cl for those, and the runner says why |
 | `workspaces`, `allowOrigins`, `execOrigins` | off | the same as `--workspaces`, `--allow-origin`, `--allow-exec-origin` |
 
 **For whoever runs the computer**, a policy file sets what everyone starts
 from (`defaults`) and what nobody can change (`enforced`):
 
-- Windows: `%ProgramData%\terminal-code-collective\policy.json`
+- Windows: `C:\ProgramData\terminal-code-collective\policy.json`, a fixed
+  place: nothing in the environment moves it, since whoever starts the runner
+  sets the environment. When `%ProgramData%` names another folder, the file
+  there is read too, as a weaker policy: it may add a limit, never lift one
+  the machine's policy sets. On a computer whose ProgramData folder is
+  elsewhere, put the policy under `C:\ProgramData` all the same.
 - macOS: `/Library/Application Support/terminal-code-collective/policy.json`
 - elsewhere: `/etc/terminal-code-collective/policy.json`
 - and `TCC_POLICY` may name one more, weaker than the machine's.
+
+A path in a policy is read from that policy file's own folder.
 
 ```json
 { "defaults": { "maxSessions": 2 }, "enforced": { "execOrigins": [], "workspaces": "" } }
 ```
 
+A policy is used whole or not at all. One that cannot be read, is not a JSON
+object, holds anything but `defaults` and `enforced`, or enforces a setting
+that does not exist or a value that is not valid stops the runner with exit
+code 2, naming the file and why, and so does a `TCC_POLICY` file that is not
+there: running without it would drop its limits. `--help` still shows. A
+policy default that is not valid is passed over and named, since a default
+limits nothing.
+
 A flag that asks for something the policy enforces stops the runner with exit
 code 2 and says why ("the administrator's policy sets execOrigins to (none),
 so it cannot be http://localhost:4173"). A file or variable that does is passed
-over, and so is any value that is not valid: the runner names it at start
-("settings: ... (not used)") and uses the next place down. A flag with a value
-that is not valid, or an option the runner does not have, stops it.
+over, and so is any value in them that is not valid: the runner names it at
+start ("settings: ... (not used)") and uses the next place down. A flag with a
+value that is not valid, or an option the runner does not have, stops it.
 `TCC_RUNNER_TOKEN`, when set, must be 16 to 256 letters, digits, `-` or `_`,
 since the page carries it. `GET /exec/languages` reports every limit in force.
 
@@ -314,13 +329,24 @@ Whoever deploys the site may put a `tcc-settings.json` next to `index.html`
 
 The strongest place wins: built-in < the site's defaults < yours < the site's
 enforced values, which the window shows locked. Without the file, nothing
-changes.
+changes. A value the site enforces that is not valid still locks the setting,
+at the value below yours (the site's default or the built-in one), and the
+window says so. A file that is there but cannot be used (an error status, no
+answer, a body that is not JSON) is named in the window and the console, and
+its settings are not used; a 404, or an index page in its place, means there
+is none.
+
+A change is made to what the browser keeps at that moment, so a change made in
+another tab is not undone, and an open tab takes another's changes at once.
+When the browser does not keep a change or a reset, the window says so. While
+the window is open the rest of the page is inert and Tab stays inside it;
+closing it gives focus back to SETTINGS.
 
 ## Tests
 
 ```bash
-npm test                 # strict type-check + 223 unit tests
-npm run test:e2e         # 14 checks in headless Chromium against a preview (needs Playwright)
+npm test                 # strict type-check + 247 unit tests
+npm run test:e2e         # 18 checks in headless Chromium against a preview (needs Playwright)
 npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
 
@@ -332,15 +358,15 @@ npm run build && npm run test:matrix   # all 46 coursework programs, typed throu
 | Workspace mode: only the named origin, nothing outside the workspace or in its closed parts (also through a link), edits exact and undoable, only listed checks with checked words, time limits, one level deep | `tests/unit/workspace.test.js` |
 | Connectors: started only when asked, only listed tools of listed servers, arguments checked before the server sees them, text only and limited, a changed tool withheld, no secrets and one level of depth for the server, no questions answered but ping, a server that hangs, floods or dies dealt with, `.cmd` shims given plain words only | `tests/unit/connectors.test.js` (with a fake MCP server written by the test) |
 | Runs for another page: only the origin named with `--allow-exec-origin`, with headers for exactly it, still behind the token and the loopback Host; a run's output, exit code and refusals readable by it; `--allow-origin` alone opens no `/exec`; a malformed origin stops the start | `tests/unit/execorigin.test.js` |
-| The runner's settings: built-in values unchanged, each place beating the one below, the policy enforcing and a flag against it refused, bad values passed over and named, every limit, language, command, standard and edition reaching the runner, and a token that could change the page refused | `tests/unit/settings.test.js` |
-| The page's settings: built-in values matching the old look, the site's defaults, yours, the site's enforced values, a browser that keeps nothing | `tests/unit/sitesettings.test.js` |
+| The runner's settings: built-in values unchanged, each place beating the one below, the policy enforcing and a flag against it refused, bad values passed over and named, every limit, language, command, standard and edition reaching the runner, and a token that could change the page refused. A policy that cannot be used whole stops the runner; the Windows machine policy is in one fixed place, and the one under `%ProgramData%` can only add limits; paths are read from the folder of the file that names them; each request is sized by what it carries; two programs started at once cannot pass `maxSessions` together; `cl` is used only when named alone, and never for a C standard it has no switch for | `tests/unit/settings.test.js` |
+| The page's settings: built-in values matching the old look, the site's defaults, yours, the site's enforced values, a browser that keeps nothing. A value the site enforces that is not valid still locks; a site file that fails is named; a change is made to what the browser keeps now | `tests/unit/sitesettings.test.js` |
 | The WebAssembly C++ matches a native build on both tools (g++, clang++ or MSVC), and exits cleanly on end of input | `tests/unit/wasi.test.js` |
 | The site embeds the canonical coursework exactly, not a rewrite, and the generated files name no folder of the machine that made them | `tests/unit/codedata.test.js` |
 | Router failover, circuit breaker, timeouts, request validation, CORS, rate limit (hosted engine) | `tests/unit/router.test.ts` |
 | Stdin channel encoding, end of input, interrupt semantics, interruptible sleep | `tests/unit/channel.test.js` |
 | Turtle stand-in geometry, text, timers and mainloop | `tests/unit/turtle.test.js` |
 | Ruff catches the D2 pattern; the repaired collective is clean | `tests/unit/analysis.test.js` |
-| Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, Brainfuck, ANALYZE without network, SETTINGS kept after a reload with a site's value locked | `tests/e2e/live.e2e.mjs` |
+| Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, Brainfuck, ANALYZE without network, SETTINGS kept after a reload with a site's value locked; SETTINGS keeping Tab inside and giving focus back, its small text at 4.5:1 or better, a change in another tab kept, a failed reset reported, a site's invalid enforced value still locked and a failing site file named; the runner's language names shown as text, never as markup | `tests/e2e/live.e2e.mjs` |
 
 Measured on Windows 11 with Python 3.12, JDK 21, MSVC 2022, Rust 1.98 and
 Node 24 (21 November 2026): 87 of 87, 13 of 13, and 53 of 53. A toolchain that
@@ -360,7 +386,11 @@ it fails on the files as they were) they are 188 of 188. With settings
 checks 14 of 14, and the coursework matrix 52 of 53: python-11 is a game in
 which the computer chooses at random, and the two native runs it is compared
 with chose alike that time while the page did not. Run alone three times
-afterwards, it passed each time as a program whose output varies.
+afterwards, it passed each time as a program whose output varies. With the
+fixes from the bot reviews of that version (also 8 December, still 3.2.0)
+the unit tests are 247 of 247, the browser checks 18 of 18 and the matrix 53
+of 53; each fix was switched off in turn, and the unit tests caught 33 of
+33 such breakages, the browser checks 13 of 13.
 
 ## ANALYZE
 

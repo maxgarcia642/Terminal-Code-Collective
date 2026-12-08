@@ -5,13 +5,13 @@
 import { describe, it, expect, afterAll } from "vitest";
 import http from "node:http";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { createRunner } from "../../runner/server.mjs";
+import { bodyLimits, createRunner } from "../../runner/server.mjs";
 import { DEFAULT_LIMITS, Sessions, checkLimits, formatBytes } from "../../runner/sessions.mjs";
-import { LANGUAGES, detectAll, describe as describeLanguages, msvcCSwitch, msvcCppSwitch } from "../../runner/languages.mjs";
+import { LANGUAGES, detectAll, detectNative, describe as describeLanguages, msvcCSwitch, msvcCppSwitch } from "../../runner/languages.mjs";
 import {
   BUILT_IN,
   ENFORCED,
@@ -21,9 +21,12 @@ import {
   SETTINGS,
   SETTINGS_FILE,
   SettingsError,
+  WINDOWS_MACHINE_POLICY,
+  environmentPolicyPath,
   helpText,
   isToken,
   limitsFrom,
+  machinePolicyPath,
   parseArguments,
   resolveSettings,
   settingsReport,
@@ -163,11 +166,113 @@ describe("the runner's settings", () => {
   it("never stops for a settings file it cannot read", () => {
     const p = place();
     p.write(p.userFile, "{ not json");
-    p.write(p.machinePolicy, "[1, 2]");
     const r = resolveIn(p);
     expect(r.values.maxSessions).toBe(4);
     expect(r.problems.join("\n")).toMatch(/settings file .* could not be read/);
-    expect(r.problems.join("\n")).toMatch(/policy .* does not hold a JSON object/);
+  });
+
+  it("stops, and says why, for a policy it cannot use whole, since running without it would drop its limits", () => {
+    const stops = (policy, why) => {
+      const p = place();
+      p.write(p.machinePolicy, policy);
+      expect(() => resolveIn(p), JSON.stringify(policy)).toThrow(SettingsError);
+      expect(() => resolveIn(p), JSON.stringify(policy)).toThrow(why);
+    };
+    stops("{ half-written", /^policy .* could not be read: .*the runner does not start without the whole of a policy$/);
+    stops("[1, 2]", /policy .* does not hold a JSON object/);
+    stops({ enforced: { maxSessions: 2 }, enforce: { execOrigins: [] } }, /holds "enforce", which is neither "defaults" nor "enforced"/);
+    stops({ enforced: ["execOrigins"] }, /holds a "enforced" that is not a JSON object/);
+    // A misspelled key or a value that is not valid would leave what is below it in force.
+    stops({ enforced: { execOrigin: [] } }, /policy enforces execOrigin, which is not a setting/);
+    stops({ enforced: { maxSessions: 0 } }, /policy enforces a value that is not valid \(maxSessions must be a whole number from 1 to 64/);
+    stops({ enforced: { execOrigins: "http://localhost:4173/chat" } }, /policy enforces a value that is not valid \(execOrigins: not an origin/);
+    // A folder where the file should be cannot be read either.
+    const p = place();
+    mkdirSync(p.machinePolicy);
+    expect(() => resolveIn(p)).toThrow(/policy .* could not be read/);
+  });
+
+  it("stops when TCC_POLICY names a policy that is not there, or one it cannot use", () => {
+    const p = place();
+    expect(() => resolveIn(p, { env: { TCC_POLICY: "no-such-policy.json" } })).toThrow(/policy \(TCC_POLICY\) .*no-such-policy\.json was not found/);
+    p.write(p.extraPolicy, { enforced: { runMinutes: "soon" } });
+    expect(() => resolveIn(p, { env: { TCC_POLICY: p.extraPolicy } })).toThrow(/policy \(TCC_POLICY\) enforces a value that is not valid \(runMinutes must be/);
+  });
+
+  it("passes over a policy default that is not valid, since a default limits nothing", () => {
+    const p = place();
+    p.write(p.machinePolicy, { defaults: { maxSessions: "many", bogus: 1, runMinutes: 30 } });
+    const r = resolveIn(p);
+    expect([r.values.maxSessions, r.values.runMinutes]).toEqual([4, 30]);
+    expect(r.problems.join("\n")).toContain("policy defaults: maxSessions must be a whole number from 1 to 64");
+    expect(r.problems.join("\n")).toContain("policy defaults: there is no setting called bogus");
+  });
+
+  it("shows --help even when a policy would stop the runner", () => {
+    const p = place();
+    p.write(p.machinePolicy, "{ broken");
+    expect(resolveIn(p, { argv: ["--help"] }).help).toBe(true);
+    expect(() => resolveIn(p, { argv: ["--print-config"] })).toThrow(SettingsError);
+  });
+
+  it("finds the Windows machine policy in one fixed place, whatever the environment says", () => {
+    // Whoever starts the runner sets %ProgramData%; it must not move the administrator's policy.
+    expect(machinePolicyPath("win32")).toBe("C:\\ProgramData\\terminal-code-collective\\policy.json");
+    expect(machinePolicyPath("win32", { ProgramData: "D:\\Elsewhere" })).toBe(WINDOWS_MACHINE_POLICY);
+    expect(machinePolicyPath("linux")).toBe("/etc/terminal-code-collective/policy.json");
+    const q = place();
+    const r = resolveSettings({ argv: [], env: { ProgramData: join(q.root, "redirected") }, cwd: q.root, platform: "win32", home: q.home });
+    expect(r.files.find((file) => file.label === "policy").path).toBe(WINDOWS_MACHINE_POLICY);
+    expect(r.files.find((file) => file.label === "policy (%ProgramData%)").path).toBe(join(q.root, "redirected", "terminal-code-collective", "policy.json"));
+    // The redirected folder's policy is read too, but only as a weaker one.
+    expect(environmentPolicyPath("win32", { ProgramData: "D:\\Elsewhere" })).toBe("D:\\Elsewhere\\terminal-code-collective\\policy.json");
+    expect(environmentPolicyPath("win32", { PROGRAMDATA: "c:\\programdata" })).toBeNull();
+    expect(environmentPolicyPath("win32", {})).toBeNull();
+    expect(environmentPolicyPath("linux", { ProgramData: "D:\\Elsewhere" })).toBeNull();
+  });
+
+  it("reads the %ProgramData% policy as weaker than the machine's: it can add a limit, never lift one", () => {
+    const p = place();
+    const elsewhere = join(p.root, "elsewhere-policy.json");
+    p.write(elsewhere, { defaults: { idleMinutes: 5 }, enforced: { execOrigins: ["http://localhost:4173"], maxSessions: 8, runMinutes: 10 } });
+    p.write(p.machinePolicy, { enforced: { execOrigins: [], maxSessions: 2 } });
+    const r = resolveSettings({ argv: [], env: {}, cwd: p.root, home: p.home, machinePolicy: p.machinePolicy, environmentPolicy: elsewhere });
+    expect([r.values.execOrigins, r.sources.execOrigins]).toEqual([[], ENFORCED]);
+    expect(r.values.maxSessions).toBe(2);
+    expect([r.values.runMinutes, r.sources.runMinutes]).toEqual([10, ENFORCED]);
+    expect([r.values.idleMinutes, r.sources.idleMinutes]).toEqual([5, POLICY_DEFAULT]);
+    expect(r.files.map((file) => file.label)).toEqual(["policy (%ProgramData%)", "policy", "settings file"]);
+  });
+
+  it("reads a path in a TCC_POLICY file from that file's folder, for its defaults and what it enforces", () => {
+    const p = place();
+    const folder = join(p.root, "policies");
+    mkdirSync(folder);
+    const extra = join(folder, "extra.json");
+    p.write(extra, { defaults: { workspaces: "workspaces.json" }, enforced: { pythonCommand: "./bin/python" } });
+    const r = resolveIn(p, { env: { TCC_POLICY: relative(p.root, extra) } });
+    expect(r.values.workspaces).toBe(join(folder, "workspaces.json"));
+    expect([r.values.pythonCommand, r.sources.pythonCommand]).toEqual([join(folder, "bin", "python"), ENFORCED]);
+  });
+
+  it("makes a command that is a path whole, from the folder of the file that names it; a bare name is left for PATH", () => {
+    const p = place();
+    p.write(p.userFile, { pythonCommand: "./venv/bin/python", javaCommand: "java", rustcCommand: "~/rust/rustc", cCommand: "" });
+    const r = resolveIn(p, { argv: ["--javac-command", "tools/javac"] });
+    expect(r.values.pythonCommand).toBe(join(dirname(p.userFile), "venv", "bin", "python"));
+    expect(r.values.javaCommand).toBe("java");
+    expect(r.values.rustcCommand).toBe(join(homedir(), "rust", "rustc"));
+    expect(r.values.cCommand).toBe("");
+    expect(r.values.javacCommand).toBe(join(p.root, "tools", "javac"));
+  });
+
+  it("finds a compiler named by a relative path from anywhere, as the folder a program runs in needs", () => {
+    // Node stands in for the compiler: it answers --version, as a C++ compiler does.
+    const p = place();
+    p.write(p.userFile, { cppCommand: relative(dirname(p.userFile), process.execPath), languages: ["cpp"] });
+    const found = detectAll(toolchainOptions(resolveIn(p).values));
+    expect(found.problems).toEqual([]);
+    expect(found.get("cpp").tool.command).toBe(process.execPath);
   });
 
   it("stops for an option it does not have, a flag without a value, or a flag value that is not valid", () => {
@@ -232,6 +337,15 @@ describe("the runner started with settings", () => {
     expect(help.stdout).toContain("TCC_RUNNER_MAX_SESSIONS");
   });
 
+  it("will not start with a policy it cannot use, and says which and why", () => {
+    const p = place();
+    p.write(p.extraPolicy, { enforced: { maxSessions: "two" } });
+    const stopped = run(["--port", "0"], { TCC_POLICY: p.extraPolicy });
+    expect(stopped.status).toBe(2);
+    expect(stopped.stderr).toContain("The runner was not started: policy (TCC_POLICY) enforces a value that is not valid (maxSessions must be");
+    expect(run(["--help"], { TCC_POLICY: p.extraPolicy }).status).toBe(0);
+  });
+
   it("will not start with an option it does not have, or a token that could change its page", () => {
     const unknown = run(["--port", "0", "--max-session", "3"]);
     expect(unknown.status).toBe(2);
@@ -275,18 +389,91 @@ describe("the settings reach the runner", () => {
     }
   });
 
-  it("takes a larger request when the source limit is raised, and no larger one by default", async () => {
-    const code = JSON.stringify({ language: "cobol", code: "x".repeat(1_500_000) });
-    const big = createRunner({ port: 0, toolchains: jsOnly(), limits: { maxSourceBytes: 3_000_000 } });
-    const plain = createRunner({ port: 0, toolchains: jsOnly() });
-    const [bigPort, plainPort] = [await big.listen(), await plain.listen()];
+  it("sizes each request by what it carries: six times the source or input limit, since JSON may write a byte as six", () => {
+    expect(bodyLimits({ maxSourceBytes: 1_000_000, maxStdinBytes: 65_536 })).toEqual({ run: 6_004_096, stdin: 397_312, control: 16_384, work: 1_048_576 });
+    expect(bodyLimits({ maxSourceBytes: 1_000, maxStdinBytes: 3_000_000 })).toMatchObject({ run: 10_096, stdin: 18_004_096 });
+    // The worst case is real: JSON.stringify writes a control character as \u0001.
+    expect(JSON.stringify("\u0001")).toHaveLength(8);
+  });
+
+  it("takes a source at its limit however its JSON is escaped, and nothing larger than that allows", async () => {
+    // Every byte of this source becomes six in JSON: 1.2 MB for 200,000 bytes.
+    const atLimit = JSON.stringify({ language: "cobol", code: "\u0001".repeat(200_000) });
+    const runner = createRunner({ port: 0, toolchains: jsOnly(), limits: { maxSourceBytes: 200_000 } });
+    const port = await runner.listen();
     try {
       // Read in full, it reaches the language check, which has no cobol.
-      expect((await request(bigPort, big.token, { method: "POST", path: "/exec/run", body: code })).status).toBe(422);
-      expect((await request(plainPort, plain.token, { method: "POST", path: "/exec/run", body: code })).status).toBe(413);
+      expect((await request(port, runner.token, { method: "POST", path: "/exec/run", body: atLimit })).status).toBe(422);
+      const cap = bodyLimits(runner.sessions.limits).run;
+      const head = '{"language":"cobol","code":"x","pad":"';
+      const over = `${head}${"y".repeat(cap + 1 - head.length - 2)}"}`;
+      expect(over).toHaveLength(cap + 1);
+      expect((await request(port, runner.token, { method: "POST", path: "/exec/run", body: over })).status).toBe(413);
     } finally {
-      await big.close();
+      await runner.close();
+    }
+  });
+
+  it("holds typed input to the input limit and eof or kill to a few bytes, not to the source limit", async () => {
+    const id = "0".repeat(24); // no such program: a request read in full answers 404
+    const raised = createRunner({ port: 0, toolchains: jsOnly(), limits: { maxStdinBytes: 3_000_000 } });
+    const plain = createRunner({ port: 0, toolchains: jsOnly(), limits: { maxSourceBytes: 50_000_000 } });
+    const [raisedPort, plainPort] = [await raised.listen(), await plain.listen()];
+    try {
+      // A 2 MB line is within a 3 MB input limit, so it is read.
+      const line = JSON.stringify({ data: "z".repeat(2_000_000) });
+      expect((await request(raisedPort, raised.token, { method: "POST", path: `/exec/run/${id}/stdin`, body: line })).status).toBe(404);
+      // With the input limit at its 64 KB default, a 500 KB body is refused unread, however large the source limit.
+      const big = JSON.stringify({ data: "z".repeat(500_000) });
+      expect((await request(plainPort, plain.token, { method: "POST", path: `/exec/run/${id}/stdin`, body: big })).status).toBe(413);
+      const padded = JSON.stringify({ pad: "z".repeat(20_000) });
+      for (const action of ["eof", "kill"]) {
+        expect((await request(plainPort, plain.token, { method: "POST", path: `/exec/run/${id}/${action}`, body: padded })).status, action).toBe(413);
+        expect((await request(plainPort, plain.token, { method: "POST", path: `/exec/run/${id}/${action}`, body: "{}" })).status, action).toBe(404);
+      }
+    } finally {
+      await raised.close();
       await plain.close();
+    }
+  });
+
+  it("never lets two programs started at once pass maxSessions together", async () => {
+    const sessions = new Sessions(jsOnly(), { maxSessions: 1 });
+    try {
+      const both = await Promise.allSettled([
+        sessions.start({ language: "javascript", code: "setTimeout(() => {}, 1500);\n" }),
+        sessions.start({ language: "javascript", code: "setTimeout(() => {}, 1500);\n" }),
+      ]);
+      expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(both.find((r) => r.status === "rejected").reason.status).toBe(429);
+      expect(sessions.live).toBe(1);
+      expect(sessions.starting).toBe(0);
+    } finally {
+      sessions.shutdown();
+    }
+  });
+
+  it("gives a program's slot back when its folder cannot be made", async () => {
+    // No temporary folder can be made under a folder that is not there.
+    const names = ["TEMP", "TMP", "TMPDIR"];
+    const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    const missing = join(place().root, "no-such-folder");
+    for (const name of names) process.env[name] = missing;
+    const sessions = new Sessions(jsOnly(), { maxSessions: 1 });
+    try {
+      await expect(sessions.start({ language: "javascript", code: "1;\n" })).rejects.toMatchObject({ code: "ENOENT" });
+      expect(sessions.starting).toBe(0);
+    } finally {
+      for (const name of names) {
+        if (before[name] === undefined) delete process.env[name];
+        else process.env[name] = before[name];
+      }
+    }
+    // The slot is free again: the next program starts.
+    try {
+      await expect(sessions.start({ language: "javascript", code: "1;\n" })).resolves.toMatchObject({ language: "javascript" });
+    } finally {
+      sessions.shutdown();
     }
   });
 
@@ -359,5 +546,84 @@ describe("the settings reach the runner", () => {
     const found = detectAll({ languages: ["c"], cStandard: "c11" });
     if (found.has("c")) expect(found.get("c").tool.std).toBe("c11");
     else expect(found.problems).toEqual([]);
+  });
+
+  it("carries the standards and the edition from the settings through detection into each compile", () => {
+    // Node stands in for each compiler: it answers --version, which is all detection asks.
+    const r = resolveIn(place(), {
+      argv: ["--languages", "c,cpp,rust", "--c-command", process.execPath, "--cpp-command", process.execPath, "--rustc-command", process.execPath],
+      env: { TCC_RUNNER_C_STANDARD: "c11", TCC_RUNNER_CPP_STANDARD: "c++20", TCC_RUNNER_RUST_EDITION: "2018" },
+    });
+    const found = detectAll(toolchainOptions(r.values));
+    expect(found.problems).toEqual([]);
+    const compile = (id) => found.get(id).language.plan(found.get(id).tool, "").compile.args;
+    expect(compile("c")).toContain("-std=c11");
+    expect(compile("cpp")).toContain("-std=c++20");
+    const rust = compile("rust");
+    expect(rust.slice(rust.indexOf("--edition"), rust.indexOf("--edition") + 2)).toEqual(["--edition", "2018"]);
+  });
+});
+
+describe("picking a C or C++ compiler", () => {
+  /** What detection could find, and a record of what it looked for. */
+  const machine = ({ gnu = true, vs = true } = {}) => {
+    const asked = [];
+    return {
+      asked,
+      look: {
+        firstWorking: (candidates) => (asked.push("firstWorking"), gnu ? { command: candidates[0][0], version: "gcc 14" } : null),
+        findVcvars: () => (asked.push("findVcvars"), vs ? { vcvars: "C:\\VS\\VC\\Auxiliary\\Build\\vcvars64.bat", base: "C:\\VS\\2022\\Community" } : null),
+        given: (command) => (asked.push(`given ${command}`), { command, version: "named" }),
+      },
+    };
+  };
+
+  it("uses Visual Studio's cl when cl is named, and nothing else, even with gcc on PATH", () => {
+    const m = machine();
+    const problems = [];
+    expect(detectNative(true, { commands: { cpp: "cl" } }, problems, m.look)).toMatchObject({ kind: "msvc", command: "cl" });
+    expect(detectNative(false, { commands: { c: "CL.EXE" } }, problems, m.look)).toMatchObject({ kind: "msvc" });
+    expect(m.asked).not.toContain("firstWorking");
+    expect(problems).toEqual([]);
+  });
+
+  it("offers no compiler, and says why, when cl is named and Visual Studio is not there", () => {
+    const m = machine({ vs: false });
+    const problems = [];
+    expect(detectNative(false, { commands: { c: "cl" } }, problems, m.look)).toBeNull();
+    expect(problems).toEqual(["cCommand cl: Visual Studio's C and C++ tools were not found through vswhere"]);
+    expect(m.asked).not.toContain("firstWorking");
+  });
+
+  it("refuses a path to cl, which cannot run without its environment script, instead of picking another compiler", () => {
+    const m = machine();
+    const problems = [];
+    expect(detectNative(true, { commands: { cpp: "C:\\VS\\bin\\Hostx64\\x64\\cl.exe" } }, problems, m.look)).toBeNull();
+    expect(problems[0]).toMatch(/^cppCommand C:\\VS\\bin\\Hostx64\\x64\\cl\.exe: name Visual Studio's compiler as cl alone/);
+    expect(m.asked).toEqual([]);
+  });
+
+  it("does not compile C with cl to a standard cl has no switch for, and says so", () => {
+    const problems = [];
+    for (const std of ["c89", "c99", "gnu99"]) {
+      expect(detectNative(false, { cStandard: std }, problems, machine({ gnu: false }).look), std).toBeNull();
+      expect(msvcCSwitch(std), std).toBeNull();
+    }
+    expect(problems).toHaveLength(3);
+    expect(problems[0]).toBe("cStandard c89: Visual Studio's cl has no switch for it (it takes c11 and c23, and c17 as its own C mode), so C is not offered with cl");
+    // gcc and clang take every standard, so a C99 program still compiles where one of them is found.
+    expect(detectNative(false, { cStandard: "c99" }, [], machine().look)).toMatchObject({ kind: "gnu", std: "c99" });
+    // C17, the default, is cl's own C mode, as it has always been; c11 and c23 have their switches.
+    expect(detectNative(false, { cStandard: "c17" }, [], machine({ gnu: false }).look)).toMatchObject({ kind: "msvc", std: "c17" });
+    expect(msvcCSwitch("c17")).toBe("");
+    const plan = (std) => LANGUAGES.find((language) => language.id === "c").plan({ kind: "msvc", vcvars: "vcvars64.bat", std }, "");
+    expect(plan("c23").script.text).toContain("/std:clatest /TC");
+    expect(() => plan("c99")).toThrow(/no switch for c99/);
+  });
+
+  it("tries only the compiler a setting names, when it is not cl", () => {
+    const m = machine();
+    expect(detectNative(false, { commands: { c: "/opt/gcc/bin/gcc-14" }, cStandard: "c23" }, [], m.look)).toMatchObject({ kind: "gnu", command: "/opt/gcc/bin/gcc-14", std: "c23" });
+    expect(m.asked).toEqual(["given /opt/gcc/bin/gcc-14"]);
   });
 });

@@ -11,23 +11,38 @@
  * named with --config or TCC_CONFIG: { "maxSessions": 8, "execOrigins": [...] }.
  *
  * The policy file belongs to whoever runs the computer:
- *   Windows  %ProgramData%\terminal-code-collective\policy.json
+ *   Windows  C:\ProgramData\terminal-code-collective\policy.json
  *   macOS    /Library/Application Support/terminal-code-collective/policy.json
  *   others   /etc/terminal-code-collective/policy.json
- * TCC_POLICY may name one more policy file, weaker than the machine's. A
- * policy holds { "defaults": {...}, "enforced": {...} }: defaults are where
- * everyone starts, enforced values cannot be changed by anybody below it.
+ * Its place is fixed, never taken from the environment, so whoever starts the
+ * runner cannot point it at another folder. On Windows, when %ProgramData%
+ * names a folder other than C:\ProgramData, the policy there is read as well,
+ * as a weaker one: on a computer whose ProgramData really is elsewhere, that is
+ * where its administrator put it, and a weaker policy can add to the machine's
+ * but never take anything away. TCC_POLICY may name one more policy file,
+ * weaker still. A policy holds { "defaults": {...}, "enforced": {...} }:
+ * defaults are where everyone starts, enforced values cannot be changed by
+ * anybody below it.
  *
- * A flag that asks for something the policy enforces stops the runner with
- * exit code 2 and says why. A value that is not valid, in a file or a variable,
- * is passed over, named in `problems`, and the next place down is used: a
- * mistake in a file never stops the runner. A flag with a value that is not
- * valid does stop it, since the person typing it is there to fix it.
+ * A policy is used whole or not at all. One that cannot be read, holds anything
+ * but "defaults" and "enforced", or enforces a setting that does not exist or a
+ * value that is not valid stops the runner with exit code 2 and says why:
+ * running without part of a policy would be running without the limits it
+ * sets. So does a TCC_POLICY file that is not there, a flag that asks for
+ * something a policy enforces, and a flag with a value that is not valid, since
+ * the person typing it is there to fix it. A value that is not valid in the
+ * settings file, a variable or a policy's defaults is passed over, named in
+ * `problems`, and the next place down is used.
+ *
+ * A path in a setting (workspaces, or a command such as pythonCommand that is
+ * a path and not a bare name) is read from the folder of the file that names
+ * it, and from the working folder for a flag or a variable. Programs run in a
+ * folder of their own, so a command must not depend on where that is.
  */
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { DEFAULT_CPP_STANDARD, DEFAULT_C_STANDARD, DEFAULT_RUST_EDITION, LANGUAGES, normalizeLanguage } from "./languages.mjs";
 import { DEFAULT_LIMITS } from "./sessions.mjs";
 
@@ -71,6 +86,15 @@ function words(raw) {
   return null;
 }
 
+/** A path as written, made whole: ~ is the home folder, and a relative path is read from `base`. */
+function fullPath(value, base) {
+  const expanded = value === "~" || value.startsWith("~/") || value.startsWith("~\\") ? join(homedir(), value.slice(1)) : value;
+  return isAbsolute(expanded) ? expanded : resolve(base, expanded);
+}
+
+/** A command that names a file (it has a slash, a drive or a ~) rather than a name to look up on PATH. */
+const namesAFile = (command) => /[\\/]|^~|^[A-Za-z]:/.test(command);
+
 const KINDS = {
   int: {
     parse(setting, raw) {
@@ -91,12 +115,14 @@ const KINDS = {
     takes: (setting) => `one of ${setting.choices.join(", ")}`,
   },
   command: {
-    parse(setting, raw) {
+    parse(setting, raw, base) {
       if (typeof raw !== "string") return no(`${setting.key} must be a command or a path, not ${JSON.stringify(raw)}`);
       const value = raw.trim();
       // eslint-disable-next-line no-control-regex
       if (value.length > 400 || /[\x00-\x1f\x7f]/.test(value)) return no(`${setting.key} must be a command or a path on one line`);
-      return ok(value);
+      // A name is looked up on PATH. A path is made whole here: programs run in
+      // a folder of their own, where a relative path would point elsewhere.
+      return ok(value && namesAFile(value) ? fullPath(value, base) : value);
     },
     takes: () => "a command or a path (empty: look for one)",
   },
@@ -107,8 +133,7 @@ const KINDS = {
       if (!value) return ok("");
       // eslint-disable-next-line no-control-regex
       if (/[\x00-\x1f\x7f]/.test(value)) return no(`${setting.key} must be a path on one line`);
-      const expanded = value === "~" || value.startsWith("~/") || value.startsWith("~\\") ? join(homedir(), value.slice(1)) : value;
-      return ok(isAbsolute(expanded) ? expanded : resolve(base, expanded));
+      return ok(fullPath(value, base));
     },
     takes: () => "a path to a file (empty: off)",
   },
@@ -159,10 +184,16 @@ export const SETTINGS = Object.freeze([
   define("pythonCommand", "command", "", "The Python to run. Empty: python3 or python, whichever answers."),
   define("javaCommand", "command", "", "The java launcher. Empty: java."),
   define("javacCommand", "command", "", "The Java compiler. Empty: javac."),
-  define("cCommand", "command", "", "A C compiler that takes gcc's options. Empty: gcc, clang, then Visual Studio's cl."),
-  define("cppCommand", "command", "", "A C++ compiler that takes g++'s options. Empty: g++, clang++, then Visual Studio's cl."),
+  define("cCommand", "command", "", "A C compiler that takes gcc's options, or cl for Visual Studio's (found through vswhere). Empty: gcc, clang, then Visual Studio's cl."),
+  define("cppCommand", "command", "", "A C++ compiler that takes g++'s options, or cl for Visual Studio's (found through vswhere). Empty: g++, clang++, then Visual Studio's cl."),
   define("rustcCommand", "command", "", "The Rust compiler. Empty: rustc."),
-  define("cStandard", "choice", DEFAULT_C_STANDARD, "The C standard programs are compiled to (-std=; Visual Studio: /std:c11 or /std:clatest when asked).", { choices: C_STANDARDS }),
+  define(
+    "cStandard",
+    "choice",
+    DEFAULT_C_STANDARD,
+    "The C standard programs are compiled to (-std=). Visual Studio's cl: c11 is /std:c11, c2x and c23 are /std:clatest, c17 is cl's own C mode as before, and c89 or c99 it cannot do, so C is not offered with it.",
+    { choices: C_STANDARDS },
+  ),
   define("cppStandard", "choice", DEFAULT_CPP_STANDARD, "The C++ standard programs are compiled to (-std=, or Visual Studio's /std:).", { choices: CPP_STANDARDS }),
   define("rustEdition", "choice", DEFAULT_RUST_EDITION, "The Rust edition programs are compiled with.", { choices: RUST_EDITIONS }),
   define("workspaces", "path", "", "A workspaces file. Turns on workspace mode (/work); see workspaces.mjs."),
@@ -179,10 +210,32 @@ export function setting(key) {
   return found;
 }
 
-export function machinePolicyPath(platform = process.platform, env = process.env) {
-  if (platform === "win32") return join(env.ProgramData ?? env.PROGRAMDATA ?? "C:\\ProgramData", "terminal-code-collective", "policy.json");
+/** Where the machine's policy is on Windows. Fixed: nothing in the environment moves it. */
+export const WINDOWS_MACHINE_POLICY = "C:\\ProgramData\\terminal-code-collective\\policy.json";
+
+/**
+ * The machine's policy file. Its place is fixed, never read from the
+ * environment: whoever starts the runner sets the environment, and could
+ * otherwise point the runner at a folder of their own and leave the
+ * administrator's policy unread.
+ */
+export function machinePolicyPath(platform = process.platform) {
+  if (platform === "win32") return WINDOWS_MACHINE_POLICY;
   if (platform === "darwin") return "/Library/Application Support/terminal-code-collective/policy.json";
   return "/etc/terminal-code-collective/policy.json";
+}
+
+/**
+ * On Windows, the policy file under the folder %ProgramData% names, when that
+ * is not C:\ProgramData; otherwise null. It is read as a weaker policy than the
+ * machine's, since the environment that names it is not the administrator's.
+ */
+export function environmentPolicyPath(platform = process.platform, env = process.env) {
+  if (platform !== "win32") return null;
+  const folder = env.ProgramData ?? env.PROGRAMDATA;
+  if (typeof folder !== "string" || folder.trim() === "") return null;
+  const path = win32.join(folder.trim(), "terminal-code-collective", "policy.json");
+  return path.toLowerCase() === WINDOWS_MACHINE_POLICY.toLowerCase() ? null : path;
 }
 
 export function defaultSettingsPath(home = homedir()) {
@@ -227,48 +280,63 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /**
  * Every setting's value and where it came from.
  *
- * Returns { values, sources, problems, files, help, printConfig, json }.
- * Throws SettingsError for what the person typed: an unknown option, a flag
- * value that is not valid, a flag the policy forbids, a --config file that
- * cannot be read.
+ * Returns { values, sources, problems, files, help, printConfig, json }; with
+ * --help, nothing is read and only `help` is set, so help shows even when a
+ * policy would stop the runner. Throws SettingsError for what the person
+ * typed (an unknown option, a flag value that is not valid, a flag a policy
+ * forbids, a --config file that is not there) and for a policy that cannot be
+ * used whole (see the top of this file).
  */
 export function resolveSettings({
   argv = [],
   env = process.env,
   cwd = process.cwd(),
   home = homedir(),
-  machinePolicy = machinePolicyPath(process.platform, env),
+  platform = process.platform,
+  machinePolicy = machinePolicyPath(platform),
+  environmentPolicy = environmentPolicyPath(platform, env),
 } = {}) {
   const args = parseArguments(argv);
+  if (args.help) return { values: {}, sources: {}, problems: [], files: [], help: true, printConfig: false, json: false };
   const problems = [];
   const files = [];
 
+  /**
+   * A JSON object from a file, or null. A settings file that cannot be used is
+   * named in `problems` and passed over; a policy that cannot be used whole
+   * stops the runner, since without it the runner would drop its limits.
+   */
   function readJson(path, label, { named = false, policy = false } = {}) {
     const entry = { label, path, state: "not found" };
     files.push(entry);
-    if (!existsSync(path)) {
+    const unusable = (why) => {
+      entry.state = "not used";
+      if (policy) throw new SettingsError(`${label} ${path} ${why}, and the runner does not start without the whole of a policy`);
+      problems.push(`${label} ${path} ${why}`);
+      return null;
+    };
+    let text;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return unusable(`could not be read: ${error.message}`);
+      if (named && policy) throw new SettingsError(`${label} ${path} was not found, and the runner does not start without a policy it was told to use`);
       if (named) problems.push(`${label} ${path} was not found`);
       return null;
     }
     let data;
     try {
-      data = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+      data = JSON.parse(text.replace(/^\uFEFF/, ""));
     } catch (error) {
-      entry.state = "not used";
-      problems.push(`${label} ${path} could not be read: ${error.message}`);
-      return null;
+      return unusable(`could not be read: ${error.message}`);
     }
-    if (data === null || typeof data !== "object" || Array.isArray(data)) {
-      entry.state = "not used";
-      problems.push(`${label} ${path} does not hold a JSON object`);
-      return null;
-    }
+    if (data === null || typeof data !== "object" || Array.isArray(data)) return unusable("does not hold a JSON object");
     if (policy) {
-      for (const key of Object.keys(data)) if (key !== "defaults" && key !== "enforced") problems.push(`${label} ${path}: "${key}" is neither "defaults" nor "enforced"`);
+      const other = Object.keys(data).find((key) => key !== "defaults" && key !== "enforced");
+      if (other !== undefined) return unusable(`holds "${other}", which is neither "defaults" nor "enforced"`);
       for (const part of ["defaults", "enforced"]) {
         if (data[part] !== undefined && (data[part] === null || typeof data[part] !== "object" || Array.isArray(data[part]))) {
-          problems.push(`${label} ${path}: "${part}" is not a JSON object`);
-          delete data[part];
+          return unusable(`holds a "${part}" that is not a JSON object`);
         }
       }
     }
@@ -278,8 +346,12 @@ export function resolveSettings({
 
   const configPath = args.config ? resolve(cwd, args.config) : env.TCC_CONFIG ? resolve(cwd, env.TCC_CONFIG) : defaultSettingsPath(home);
   if (args.config && !existsSync(configPath)) throw new SettingsError(`the settings file ${configPath} was not found`);
-  const extraPolicy = env.TCC_POLICY ? readJson(resolve(cwd, env.TCC_POLICY), "policy (TCC_POLICY)", { named: true, policy: true }) : null;
-  const machine = readJson(machinePolicy, "policy", { policy: true });
+  // Weakest first. A path in a policy is read from that policy's own folder.
+  const policies = [];
+  const readPolicy = (path, where, named = false) => policies.push({ data: readJson(path, where, { named, policy: true }), where, base: dirname(path) });
+  if (env.TCC_POLICY) readPolicy(resolve(cwd, env.TCC_POLICY), "policy (TCC_POLICY)", true);
+  if (environmentPolicy) readPolicy(environmentPolicy, "policy (%ProgramData%)");
+  readPolicy(machinePolicy, "policy");
   const userFile = readJson(configPath, "settings file", { named: Boolean(env.TCC_CONFIG) });
 
   const values = {};
@@ -313,23 +385,21 @@ export function resolveSettings({
     if (typeof raw === "string" && raw.trim() !== "") envLayer[item.key] = raw;
   }
 
-  apply(extraPolicy?.defaults, POLICY_DEFAULT, "policy (TCC_POLICY) defaults", cwd);
-  apply(machine?.defaults, POLICY_DEFAULT, "policy defaults", dirname(machinePolicy));
+  for (const { data, where, base } of policies) apply(data?.defaults, POLICY_DEFAULT, `${where} defaults`, base);
   apply(userFile, SETTINGS_FILE, "settings file", dirname(configPath));
   for (const [key, raw] of Object.entries(envLayer)) apply({ [key]: raw }, ENVIRONMENT, BY_KEY.get(key).env, cwd);
   apply(args.flags, FLAG, "flags", cwd, { strict: true });
 
+  // An enforced value that cannot be used stops the runner: passing over it
+  // would leave whatever is below it in force, the opposite of enforcing.
   const enforced = {};
-  for (const [policy, where, base] of [[extraPolicy, "policy (TCC_POLICY)", cwd], [machine, "policy", dirname(machinePolicy)]]) {
-    for (const [key, raw] of Object.entries(policy?.enforced ?? {})) {
+  for (const { data, where, base } of policies) {
+    for (const [key, raw] of Object.entries(data?.enforced ?? {})) {
       const item = BY_KEY.get(key);
-      if (!item) {
-        problems.push(`${where} enforces ${key}, which is not a setting`);
-        continue;
-      }
+      if (!item) throw new SettingsError(`${where} enforces ${key}, which is not a setting, and the runner does not start without the whole of a policy`);
       const parsed = item.parse(raw, base);
-      if (!parsed.ok) problems.push(`${where} enforced: ${parsed.why}`);
-      else enforced[key] = parsed.value;
+      if (!parsed.ok) throw new SettingsError(`${where} enforces a value that is not valid (${parsed.why}), and the runner does not start without the whole of a policy`);
+      enforced[key] = parsed.value;
     }
   }
   for (const [key, value] of Object.entries(enforced)) {
@@ -393,7 +463,7 @@ export function describeSettings(resolved) {
     "  built-in < policy defaults < settings file < TCC_RUNNER_* variable < flag < policy enforced",
     "",
   ];
-  for (const file of resolved.files) lines.push(`  ${file.label.padEnd(20)} ${file.path} (${file.state})`);
+  for (const file of resolved.files) lines.push(`  ${file.label.padEnd(24)} ${file.path} (${file.state})`);
   lines.push("");
   const width = Math.max(...SETTINGS.map((item) => item.key.length));
   for (const item of SETTINGS) {
@@ -449,8 +519,11 @@ export function helpText() {
     "      Show this, then exit.",
     "",
     "TCC_RUNNER_TOKEN sets the pairing code (16 to 256 letters, digits, - or _); without it each start makes a new one.",
-    "TCC_POLICY names a policy file, weaker than the machine's:",
+    "The machine's policy file, which beats everything else:",
     `  ${machinePolicyPath()}`,
+    ...(process.platform === "win32" ? ["  and, weaker, the same file under %ProgramData% when that names another folder."] : []),
+    "TCC_POLICY names one more policy file, weaker than the machine's.",
+    "A policy that cannot be read, or that enforces a value that is not valid, stops the runner.",
   );
   return lines.join("\n");
 }

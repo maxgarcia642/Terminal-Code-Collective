@@ -102,26 +102,44 @@ export const DEFAULT_C_STANDARD = "c17";
 export const DEFAULT_CPP_STANDARD = "c++17";
 export const DEFAULT_RUST_EDITION = "2021";
 
+/** How detectNative looks for compilers. Tests hand it their own. */
+const LOOK = { firstWorking, findVcvars, given };
+
 /**
  * Find a C or C++ compiler. `cxx` picks the C++ driver. A compiler named in
- * the settings (cCommand, cppCommand) must take gcc's options; Visual Studio's
- * cl is found through vswhere instead, since it needs its environment script.
+ * the settings (cCommand, cppCommand) is the only one tried: one that takes
+ * gcc's options, or cl alone for Visual Studio's, which is found through
+ * vswhere since it needs its environment script. Named or not, cl is not used
+ * for a C standard it has no switch for, and `problems` says so.
  */
-function detectNative(cxx, options = {}, problems = []) {
+export function detectNative(cxx, options = {}, problems = [], look = LOOK) {
   const key = cxx ? "cppCommand" : "cCommand";
   const chosen = cxx ? options.commands?.cpp : options.commands?.c;
   const std = (cxx ? options.cppStandard : options.cStandard) || (cxx ? DEFAULT_CPP_STANDARD : DEFAULT_C_STANDARD);
-  if (chosen && /(^|[\\/])cl(\.exe)?$/i.test(chosen)) {
-    problems.push(`${key} ${chosen}: Visual Studio's cl is found by itself, so leave ${key} empty to use it`);
-  } else if (chosen) {
-    const tool = given(chosen, ["--version"], key, problems);
+  const msvc = (named) => {
+    const vs = look.findVcvars();
+    if (!vs) {
+      if (named) problems.push(`${key} ${named}: Visual Studio's C and C++ tools were not found through vswhere`);
+      return null;
+    }
+    if (!cxx && msvcCSwitch(std) === null) {
+      problems.push(`cStandard ${std}: Visual Studio's cl has no switch for it (it takes c11 and c23, and c17 as its own C mode), so C is not offered with cl`);
+      return null;
+    }
+    return { kind: "msvc", command: "cl", vcvars: vs.vcvars, version: `MSVC (${vs.base.split(/[\\/]/).slice(-2).join(" ")})`, std };
+  };
+  if (chosen && /^cl(\.exe)?$/i.test(chosen)) return msvc(chosen);
+  if (chosen && /[\\/]cl(\.exe)?$/i.test(chosen)) {
+    problems.push(`${key} ${chosen}: name Visual Studio's compiler as cl alone; it is found through vswhere, since it needs its environment script`);
+    return null;
+  }
+  if (chosen) {
+    const tool = look.given(chosen, ["--version"], key, problems);
     return tool ? { kind: "gnu", ...tool, std } : null;
   }
-  const gnu = firstWorking(cxx ? [["g++", "--version"], ["clang++", "--version"]] : [["gcc", "--version"], ["clang", "--version"]]);
+  const gnu = look.firstWorking(cxx ? [["g++", "--version"], ["clang++", "--version"]] : [["gcc", "--version"], ["clang", "--version"]]);
   if (gnu) return { kind: "gnu", ...gnu, std };
-  const vs = findVcvars();
-  if (vs) return { kind: "msvc", command: "cl", vcvars: vs.vcvars, version: `MSVC (${vs.base.split(/[\\/]/).slice(-2).join(" ")})`, std };
-  return null;
+  return msvc(null);
 }
 
 /**
@@ -134,15 +152,20 @@ export function msvcCppSwitch(std) {
 }
 
 /**
- * cl's switch for a C standard, or null: cl compiles C in its own mode unless
- * told C11 or the latest. C17, the default, has always been compiled that way.
+ * cl's switch for a C standard: "" for C17, the default, which cl has always
+ * been left to compile in its own C mode; null for C89 and C99, which cl has
+ * no switch for, so a C program is never compiled to a standard not asked for.
  */
 export function msvcCSwitch(std) {
-  return { c11: "/std:c11", gnu11: "/std:c11", c2x: "/std:clatest", c23: "/std:clatest", gnu2x: "/std:clatest", gnu23: "/std:clatest" }[std] ?? null;
+  return (
+    { c11: "/std:c11", gnu11: "/std:c11", c17: "", gnu17: "", c2x: "/std:clatest", c23: "/std:clatest", gnu2x: "/std:clatest", gnu23: "/std:clatest" }[std] ??
+    null
+  );
 }
 
 function nativePlan(tool, source, cxx) {
   const std = tool.std ?? (cxx ? DEFAULT_CPP_STANDARD : DEFAULT_C_STANDARD);
+  if (tool.kind === "msvc" && !cxx && msvcCSwitch(std) === null) throw new Error(`Visual Studio's cl has no switch for ${std}`);
   if (tool.kind === "gnu") {
     return {
       compile: {

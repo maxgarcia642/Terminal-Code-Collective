@@ -100,6 +100,9 @@ export class Sessions {
     this.toolchains = toolchains;
     this.limits = checkLimits(limits);
     this.sessions = new Map();
+    // Programs being set up: counted against maxSessions from the check on, so
+    // two requests at once cannot both pass it before either is in the map.
+    this.starting = 0;
   }
 
   get live() {
@@ -125,12 +128,20 @@ export class Sessions {
     if (typeof code !== "string" || code.length === 0) throw new SessionError(422, "There is no source to run.");
     const bytes = Buffer.from(code, "utf8");
     if (bytes.length > this.limits.maxSourceBytes) throw new SessionError(413, "That source file is larger than the runner accepts.");
-    if (this.live >= this.limits.maxSessions) {
+    if (this.live + this.starting >= this.limits.maxSessions) {
       throw new SessionError(429, `${this.limits.maxSessions} programs are already running. Stop one first.`);
     }
 
     const plan = hit.language.plan(hit.tool, code);
-    const dir = await mkdtemp(join(tmpdir(), "tcc-run-"));
+    // The slot is held from the check above, which nothing awaits between, to
+    // the moment the session is in the map, which nothing awaits before.
+    this.starting += 1;
+    let dir;
+    try {
+      dir = await mkdtemp(join(tmpdir(), "tcc-run-"));
+    } finally {
+      this.starting -= 1;
+    }
     const session = {
       id: randomBytes(12).toString("hex"),
       language: id,

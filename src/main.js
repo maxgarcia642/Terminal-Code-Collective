@@ -18,11 +18,13 @@ import {
   BUILT_IN,
   DEPLOYMENT_FILE,
   ENFORCED,
+  HELD,
   SITE_DEFAULT,
   SITE_SETTINGS,
+  STORAGE_KEY,
   TERMINAL_COLORS,
-  changeSetting,
   describeRange,
+  keepChange,
   loadDeployment,
   motionOn,
   readSaved,
@@ -61,9 +63,14 @@ let rain; // the Matrix rain's { start, stop, running }
 let reducedMotion = null; // the system's "reduce motion" preference, when the browser reports one
 let effectsOn = true;
 let savedSettings = {};
+// False once the browser did not keep one of this tab's changes: from then on
+// this tab's copy, which has that change, is the one to build on.
+let savedKept = true;
 let deployment = null;
 let settingsProblems = [];
 let siteSettings = resolveSiteSettings();
+// The parts of the page made inert while SETTINGS is open, so focus stays in it.
+let settingsBackground = [];
 
 // ---------------------------------------------------------------- effects
 // Unchanged from the original site, except that the settings can turn them off.
@@ -414,24 +421,39 @@ function addCodeInteractivity() {
 
 // ------------------------------------------------------- language popup
 
+/** An element holding `parts`: strings become text, never markup. */
+function element(tag, ...parts) {
+  const node = document.createElement(tag);
+  node.append(...parts.map((part) => (part instanceof Node ? part : String(part ?? ""))));
+  return node;
+}
+
+/** A list item: a name in bold, then text. What the runner or an engine reports is only ever text. */
+const listItem = (name, rest) => (name === null ? element("li", rest) : element("li", element("strong", name), rest));
+
 function describeRunner() {
   const status = $("runner-status");
   const list = $("runner-language-list");
   if (!runner) {
-    status.innerHTML =
-      "This page was not opened through the local runner, so these languages are off. " +
-      "Get the code and run <code>npm install</code>, then <code>npm run local</code>: it opens this same terminal with them switched on.";
-    list.innerHTML = languages.runner.map((l) => `<li><strong>${l.label}</strong> — reads ${l.input}</li>`).join("");
+    status.replaceChildren(
+      "This page was not opened through the local runner, so these languages are off. Get the code and run ",
+      element("code", "npm install"),
+      ", then ",
+      element("code", "npm run local"),
+      ": it opens this same terminal with them switched on.",
+    );
+    list.replaceChildren(...languages.runner.map((l) => listItem(l.label, ` — reads ${l.input}`)));
     return;
   }
   const found = runner.languages.filter((l) => l.available);
   const missing = runner.languages.filter((l) => !l.available && !l.off).map((l) => l.label);
   const off = runner.languages.filter((l) => l.off).map((l) => l.label);
   status.textContent = `The local runner is connected. Found on this computer: ${found.length} of ${runner.languages.length}.`;
-  list.innerHTML =
-    found.map((l) => `<li><strong>${l.label}</strong> — ${l.version}; reads ${l.input}</li>`).join("") +
-    (missing.length ? `<li>Not installed here: ${missing.join(", ")}</li>` : "") +
-    (off.length ? `<li>Turned off in the runner's settings: ${off.join(", ")}</li>` : "");
+  list.replaceChildren(
+    ...found.map((l) => listItem(l.label, ` — ${l.version}; reads ${l.input}`)),
+    ...(missing.length ? [listItem(null, `Not installed here: ${missing.join(", ")}`)] : []),
+    ...(off.length ? [listItem(null, `Turned off in the runner's settings: ${off.join(", ")}`)] : []),
+  );
 }
 
 // --------------------------------------------------------------- settings
@@ -477,6 +499,7 @@ const SOURCE_NAMES = {
   [SITE_DEFAULT]: "this site's default",
   yours: "yours",
   [ENFORCED]: "set by this site",
+  [HELD]: "held by this site (the value it sets is not valid)",
 };
 
 function settingsChanged() {
@@ -494,22 +517,82 @@ function showSettingsProblems(extra = []) {
 
 function changeFromForm(setting, input) {
   const raw = setting.kind === "bool" ? input.checked : input.value;
+  let result;
   try {
-    savedSettings = changeSetting(savedSettings, setting.key, raw, siteSettings);
+    // Made to what the browser keeps now, so a change made in another tab stays.
+    result = keepChange(browserStorage(), savedSettings, setting.key, raw, siteSettings, { fromStorage: savedKept });
   } catch (error) {
     renderSettingsForm();
     showSettingsProblems([error.message]);
     return;
   }
-  const kept = writeSaved(browserStorage(), savedSettings);
+  savedSettings = result.saved;
+  savedKept = result.kept;
   settingsChanged();
-  if (!kept) showSettingsProblems(["this browser did not keep the change, so it lasts until the page is closed"]);
+  if (!result.kept) showSettingsProblems(["this browser did not keep the change, so it lasts until the page is closed"]);
+}
+
+/** Forget every choice of yours. Says so when the browser does not forget them. */
+function resetSettings() {
+  savedSettings = {};
+  savedKept = writeSaved(browserStorage(), savedSettings);
+  settingsChanged();
+  if (!savedKept) showSettingsProblems(["this browser did not forget your settings, so they come back when the page is opened again"]);
+}
+
+/** Another tab changed the settings this browser keeps: take its values, as a reload would. */
+function settingsChangedElsewhere(event) {
+  if (event.key !== STORAGE_KEY && event.key !== null) return;
+  const latest = readSaved(browserStorage());
+  if (latest.problem) return;
+  savedSettings = latest.saved;
+  savedKept = true;
+  settingsChanged();
+}
+
+function openSettings() {
+  const popup = $("settings-popup");
+  if (popup.classList.contains("active")) return;
+  renderSettingsForm();
+  // Everything else is inert while the window is open: Tab and the screen
+  // reader stay inside it, as aria-modal says they do.
+  settingsBackground = [...document.body.children].filter((node) => node !== popup && !node.inert);
+  for (const node of settingsBackground) node.inert = true;
+  popup.classList.add("active");
+  $("settings-form").querySelector("input:not(:disabled), select:not(:disabled)")?.focus();
+}
+
+/** Tab from the window's last field goes to its first, and Shift+Tab from the first to the last. */
+function keepFocusInSettings(event) {
+  const stops = [...$("settings-popup").querySelectorAll("button, input, select, textarea, a[href]")].filter((node) => !node.disabled && node.getClientRects().length > 0);
+  if (stops.length === 0) return;
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function closeSettings() {
+  const popup = $("settings-popup");
+  if (!popup.classList.contains("active")) return;
+  popup.classList.remove("active");
+  for (const node of settingsBackground) node.inert = false;
+  settingsBackground = [];
+  // Back where the person was: the button that opened the window.
+  $("settings-btn").focus();
 }
 
 /** The form in the SETTINGS window, drawn from SITE_SETTINGS. */
 function renderSettingsForm() {
   const form = $("settings-form");
   if (!form) return;
+  // Drawn again after every change: the field that had focus keeps it.
+  const focused = form.contains(document.activeElement) ? document.activeElement.id : null;
   form.replaceChildren(
     ...SITE_SETTINGS.map((setting) => {
       const row = document.createElement("label");
@@ -552,6 +635,10 @@ function renderSettingsForm() {
       return row;
     }),
   );
+  if (focused) {
+    const again = document.getElementById(focused);
+    if (again && !again.disabled) again.focus();
+  }
   showSettingsProblems();
 }
 
@@ -564,6 +651,7 @@ function startSettings() {
   siteSettings = resolveSiteSettings({ saved: savedSettings });
   applySiteSettings();
   reducedMotion?.addEventListener?.("change", applySiteSettings);
+  window.addEventListener("storage", settingsChangedElsewhere);
   return loadDeployment(window.fetch.bind(window), new URL(DEPLOYMENT_FILE, document.baseURI).href).then((loaded) => {
     deployment = loaded.deployment;
     if (loaded.problem) settingsProblems.push(loaded.problem);
@@ -580,9 +668,7 @@ function updateSupportedLine() {
 }
 
 async function fillLanguagePopup() {
-  $("live-language-list").innerHTML = languages.live
-    .map((l) => `<li><strong>${l.label}</strong> — ${l.how}; reads ${l.input}</li>`)
-    .join("");
+  $("live-language-list").replaceChildren(...languages.live.map((l) => listItem(l.label, ` — ${l.how}; reads ${l.input}`)));
   describeRunner();
   const section = $("batch-section");
   const status = $("batch-status");
@@ -595,10 +681,10 @@ async function fillLanguagePopup() {
     const runtimes = await fetchRuntimes();
     const names = [...new Set(runtimes.languages.map((r) => r.language))].sort();
     status.textContent = `${names.length} languages reported by the engines right now (${runtimes.providers.join(", ")}):`;
-    list.innerHTML = `<li>${names.join(", ")}</li>`;
+    list.replaceChildren(listItem(null, names.join(", ")));
   } catch (err) {
     status.textContent = `The hosted engine did not answer (${err.message}).`;
-    list.innerHTML = "";
+    list.replaceChildren();
   }
 }
 
@@ -671,12 +757,9 @@ function initializeApp() {
     if (e.target === $("info-popup")) $("info-popup").classList.remove("active");
   });
 
-  const closeSettings = () => $("settings-popup").classList.remove("active");
   $("settings-btn").addEventListener("click", () => {
     triggerShake($("settings-btn"));
-    renderSettingsForm();
-    $("settings-popup").classList.add("active");
-    $("settings-form").querySelector("input:not(:disabled), select:not(:disabled)")?.focus();
+    openSettings();
   });
   $("close-settings").addEventListener("click", closeSettings);
   // Each field applies on change; there is nothing to submit.
@@ -685,13 +768,10 @@ function initializeApp() {
     if (e.target === $("settings-popup")) closeSettings();
   });
   $("settings-popup").addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeSettings();
+    if (e.key === "Escape") return closeSettings();
+    if (e.key === "Tab") keepFocusInSettings(e);
   });
-  $("settings-reset").addEventListener("click", () => {
-    savedSettings = {};
-    writeSaved(browserStorage(), savedSettings);
-    settingsChanged();
-  });
+  $("settings-reset").addEventListener("click", resetSettings);
 
   $("close-terminal").addEventListener("click", () => {
     triggerShake($("close-terminal"));

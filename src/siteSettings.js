@@ -11,7 +11,14 @@
  *
  * The strongest place wins:  built-in < site defaults < yours < site enforced.
  * Yours are kept in this browser (localStorage). A value that is not valid is
- * passed over and named in `problems`; it never stops the page.
+ * passed over and named in `problems`; it never stops the page. One thing
+ * holds even then: a setting the site enforces stays out of your hands. When
+ * the value it enforces is not valid, the setting keeps the site's default (or
+ * the built-in value) and still cannot be changed here.
+ *
+ * A site without the file answers 404, or with its index page: that is no
+ * file. Any other failure to fetch or read it is named in `problems`, and the
+ * page goes on without the site's settings, since they only change its look.
  *
  * Nothing here touches the page: main.js applies the values. That keeps every
  * rule above testable without a browser.
@@ -24,6 +31,9 @@ export const BUILT_IN = "built-in";
 export const SITE_DEFAULT = "site default";
 export const YOURS = "yours";
 export const ENFORCED = "set by this site";
+// The site enforces this setting with a value that is not valid: it keeps the
+// value below yours, and you cannot change it.
+export const HELD = "held by this site";
 
 /** Text colors for the terminal. Cyan text with a green cursor is the original look. */
 export const TERMINAL_COLORS = Object.freeze({
@@ -76,7 +86,8 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
  *
  * `deployment` is the parsed tcc-settings.json (or null), `saved` what this
  * browser keeps (or null). Returns { values, sources, locked, problems }:
- * `locked` lists the settings the site enforces.
+ * `locked` lists the settings the site enforces, including any it holds
+ * because the value it enforces is not valid.
  */
 export function resolveSiteSettings({ deployment = null, saved = null } = {}) {
   const values = {};
@@ -87,13 +98,15 @@ export function resolveSiteSettings({ deployment = null, saved = null } = {}) {
     sources[setting.key] = BUILT_IN;
   }
 
-  function apply(layer, source, where) {
-    if (layer === undefined || layer === null) return {};
+  /** Apply one place's values. Returns { taken, refused }: the valid values, and the settings whose value was not. */
+  function apply(layer, source, where, { hold = false } = {}) {
+    if (layer === undefined || layer === null) return { taken: {}, refused: [] };
     if (!isObject(layer)) {
       problems.push(`${where} is not a JSON object`);
-      return {};
+      return { taken: {}, refused: [] };
     }
     const taken = {};
+    const refused = [];
     for (const [key, raw] of Object.entries(layer)) {
       const setting = BY_KEY.get(key);
       if (!setting) {
@@ -102,7 +115,9 @@ export function resolveSiteSettings({ deployment = null, saved = null } = {}) {
       }
       const parsed = parseSiteValue(setting, raw);
       if (!parsed.ok) {
-        problems.push(`${where}: ${parsed.why}`);
+        const below = sources[key] === SITE_DEFAULT ? "this site's default" : "the built-in value";
+        problems.push(hold ? `${where}: ${parsed.why} (so ${key} keeps ${below} and cannot be changed here)` : `${where}: ${parsed.why}`);
+        refused.push(key);
         continue;
       }
       taken[key] = parsed.value;
@@ -111,10 +126,11 @@ export function resolveSiteSettings({ deployment = null, saved = null } = {}) {
         sources[key] = source;
       }
     }
-    return taken;
+    return { taken, refused };
   }
 
   let enforced = {};
+  let held = [];
   if (deployment !== null && deployment !== undefined) {
     if (!isObject(deployment)) {
       problems.push(`${DEPLOYMENT_FILE} is not a JSON object`);
@@ -124,15 +140,23 @@ export function resolveSiteSettings({ deployment = null, saved = null } = {}) {
       }
       apply(deployment.defaults, SITE_DEFAULT, `${DEPLOYMENT_FILE} defaults`);
       // Read now, applied last: nothing below may change an enforced value.
-      enforced = apply(deployment.enforced, null, `${DEPLOYMENT_FILE} enforced`);
+      const read = apply(deployment.enforced, null, `${DEPLOYMENT_FILE} enforced`, { hold: true });
+      enforced = read.taken;
+      held = read.refused;
     }
   }
+  // What a held setting keeps: the value below yours.
+  const below = { ...values };
   apply(saved, YOURS, "your saved settings");
+  for (const key of held) {
+    values[key] = below[key];
+    sources[key] = HELD;
+  }
   for (const [key, value] of Object.entries(enforced)) {
     values[key] = value;
     sources[key] = ENFORCED;
   }
-  return { values, sources, locked: Object.keys(enforced), problems };
+  return { values, sources, locked: [...Object.keys(enforced), ...held], problems };
 }
 
 /** What this browser keeps, or {} with a problem when it cannot be read. */
@@ -165,6 +189,25 @@ export function writeSaved(storage, saved) {
 }
 
 /**
+ * Change one setting and keep it in `storage`. The change is made to what the
+ * browser keeps now, not to `saved`: another tab may have changed another
+ * setting since this one read them, and writing `saved` back would undo that.
+ * `saved` is used instead when the browser cannot be read, or when
+ * `fromStorage` is false (it did not keep this tab's last change, so this tab's
+ * copy is the one that has it). Returns { saved, kept }; throws as
+ * changeSetting does.
+ */
+export function keepChange(storage, saved, key, raw, resolved, { fromStorage = true } = {}) {
+  let base = saved;
+  if (fromStorage && storage) {
+    const latest = readSaved(storage);
+    if (!latest.problem) base = latest.saved;
+  }
+  const next = changeSetting(base, key, raw, resolved);
+  return { saved: next, kept: writeSaved(storage, next) };
+}
+
+/**
  * `saved` with one setting changed. `raw` of null forgets yours, so the site's
  * default or the built-in one applies again. Throws for a setting the site
  * enforces and for a value that is not valid.
@@ -190,20 +233,28 @@ export function motionOn(choice, reducedMotion) {
 }
 
 /**
- * The deployment's tcc-settings.json, or null when there is none. A site
- * without the file answers 404, or its index page: neither is an error.
+ * The deployment's tcc-settings.json: { deployment } with the parsed file, or
+ * null when there is none. A site without the file answers 404, or with its
+ * index page (HTML): neither is an error. Anything else that keeps the file
+ * from being used (no answer, another error status, a body that is not JSON)
+ * comes back as `problem` too, so the page can say so.
  */
 export async function loadDeployment(fetchImpl, url) {
+  const notUsed = (why) => ({ deployment: null, problem: `${DEPLOYMENT_FILE} ${why}, so this site's settings are not used` });
   let response;
   try {
     response = await fetchImpl(url, { cache: "no-store" });
-  } catch {
-    return { deployment: null };
+  } catch (error) {
+    return notUsed(`could not be fetched (${error?.message ?? error})`);
   }
-  if (!response.ok || !String(response.headers.get("content-type") ?? "").includes("json")) return { deployment: null };
+  if (response.status === 404) return { deployment: null };
+  if (!response.ok) return notUsed(`could not be fetched (the site answered ${response.status})`);
+  // Media types are case-insensitive: Text/HTML is an index page too.
+  const type = String(response.headers?.get("content-type") ?? "").toLowerCase();
+  if (type.includes("html")) return { deployment: null };
   try {
     return { deployment: await response.json() };
   } catch (error) {
-    return { deployment: null, problem: `${DEPLOYMENT_FILE} could not be read: ${error.message}` };
+    return notUsed(`could not be read (${error?.message ?? error})`);
   }
 }

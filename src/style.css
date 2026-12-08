@@ -1506,10 +1506,10 @@ body {
   cursor: not-allowed;
 }
 
+/* Full color: faded, this small text fell below 4.5:1 on the window's background. */
 .settings-source {
   grid-column: 1 / -1;
   font-size: 12px;
-  opacity: 0.75;
 }
 
 .settings-reset {

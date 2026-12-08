@@ -17,8 +17,10 @@
  *      the request comes from this same page (stops other sites);
  *   3. it carries the token generated for this launch, which is written into
  *      the page this server hands out and nowhere else;
- *   4. a request with a body is JSON and under 1 MB (more when the source
- *      limit, maxSourceBytes, is raised above 1,000,000 bytes).
+ *   4. a request with a body is JSON, and no larger than what it carries
+ *      allows: a program, up to six times the source limit (JSON may write
+ *      one byte as six); a line of input, six times the input limit; eof and
+ *      kill, 16 KB; /work, 1 MiB.
  * No cross-origin headers are sent unless an origin is named as below, so a
  * preflight from another site fails. It listens on 127.0.0.1 only.
  *
@@ -77,10 +79,29 @@ import {
 export { isOrigin };
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-// A request body may be 1 MiB, or the source limit plus 48 KiB for the JSON
-// around the source when that limit is raised above 1,000,000 bytes.
+// /work's requests, as before: 1 MiB.
 const MAX_BODY = 1_048_576;
-const BODY_ROOM = 48_576;
+// eof and kill carry nothing ({}), so a little is plenty.
+const CONTROL_BODY = 16_384;
+// JSON may write one byte of text as six (\u0001), so a body that carries a
+// text of n bytes may be 6n bytes, plus the rest of the object around it.
+const JSON_WORST = 6;
+const JSON_ROOM = 4_096;
+
+/**
+ * The largest body each /exec request may have, from the limits on what it
+ * carries: a program's source, a line of typed input, or nothing. Each is
+ * read in full only up to its own cap, and every valid source or line fits,
+ * however its JSON is escaped.
+ */
+export function bodyLimits({ maxSourceBytes, maxStdinBytes }) {
+  return {
+    run: JSON_WORST * maxSourceBytes + JSON_ROOM,
+    stdin: JSON_WORST * maxStdinBytes + JSON_ROOM,
+    control: CONTROL_BODY,
+    work: MAX_BODY,
+  };
+}
 
 /** The Host headers this runner answers to: its own loopback address, by IP or by name. */
 export function loopbackHosts(port) {
@@ -185,8 +206,7 @@ export function createRunner({
   // The token is written into the page; one that is not plain letters and digits could change the page.
   if (!isToken(token)) throw new TypeError("A runner token is 16 to 256 letters, digits, - or _.");
   const sessions = new Sessions(toolchains, limits);
-  const bodyLimit = Math.max(MAX_BODY, sessions.limits.maxSourceBytes + BODY_ROOM);
-  const readBody = (req) => readJson(req, bodyLimit);
+  const caps = bodyLimits(sessions.limits);
   const state = { port, token };
   // Workspace mode exists only when a config was loaded; without one /work is a 404 like any other path.
   const work = workspaces ? new Workspaces(workspaces) : null;
@@ -234,7 +254,7 @@ export function createRunner({
     const denied = refusal(req, state, otherOrigins);
     if (denied) return send(res, denied.status, { error: denied.message }, cors);
     try {
-      const body = req.method === "POST" ? await readBody(req) : {};
+      const body = req.method === "POST" ? await readJson(req, caps.work) : {};
       return send(res, 200, await workAnswer(req, url, body), cors);
     } catch (err) {
       if (!(err instanceof SessionError)) throw err;
@@ -251,7 +271,7 @@ export function createRunner({
       return [200, { platform: process.platform, languages: describe(toolchains), limits }];
     }
     if (req.method === "POST" && path === "/exec/run") {
-      const body = await readBody(req);
+      const body = await readJson(req, caps.run);
       return [200, await sessions.start({ language: body.language, code: body.code })];
     }
     const match = /^\/exec\/run\/([a-f0-9]{24})\/(events|stdin|eof|kill)$/.exec(path);
@@ -262,7 +282,7 @@ export function createRunner({
         return [200, await sessions.read(id, Number.isFinite(from) && from >= 0 ? from : 0)];
       }
       if (req.method === "POST") {
-        const body = await readBody(req);
+        const body = await readJson(req, action === "stdin" ? caps.stdin : caps.control);
         if (action === "stdin") sessions.write(id, body.data);
         else if (action === "eof") sessions.end(id);
         else if (action === "kill") sessions.kill(id);
