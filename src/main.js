@@ -236,7 +236,7 @@ async function executeCode() {
     YELLOW(
       `${src.label} cannot run inside a browser page, so it runs on your own computer with the\r\n` +
         "compiler or interpreter you already have. Get the code, then in its folder:\r\n\r\n" +
-        "    npm install\r\n    npm run local\r\n\r\n" +
+        "    npm ci\r\n    npm run local\r\n\r\n" +
         "and open the address it prints. You then type into this terminal as usual.\r\n" +
         "(Python, JavaScript and the C++ collective need nothing: they run right here.)\r\n",
     ),
@@ -437,7 +437,7 @@ function describeRunner() {
   if (!runner) {
     status.replaceChildren(
       "This page was not opened through the local runner, so these languages are off. Get the code and run ",
-      element("code", "npm install"),
+      element("code", "npm ci"),
       ", then ",
       element("code", "npm run local"),
       ": it opens this same terminal with them switched on.",
