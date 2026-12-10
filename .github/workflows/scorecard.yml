@@ -1,0 +1,53 @@
+# OpenSSF Scorecard (docs/PROJECT-PLAN.md M0): grades this repository's
+# supply-chain practices every week and on each push to main, and publishes
+# the result to the public Scorecard API and to the Security tab. It grades the
+# default branch, so it does not run on pull requests. Kept to the shape of the
+# Scorecard starter workflow, which publishing requires.
+name: Scorecard supply-chain security
+
+on:
+  # For the Branch-Protection check. Only the default branch is supported.
+  branch_protection_rule:
+  # Keeps the Maintained check current.
+  schedule:
+    - cron: '17 4 * * 1'
+  push:
+    branches: [main]
+
+# Read-only by default; the job asks for what it needs.
+permissions: read-all
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    permissions:
+      # Upload the results to code scanning.
+      security-events: write
+      # Publish the results and get a badge.
+      id-token: write
+
+    steps:
+      - name: "Checkout code"
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: "Run analysis"
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: "Upload artifact"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: SARIF file
+          path: results.sarif
+          retention-days: 5
+
+      - name: "Upload to code-scanning"
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: results.sarif

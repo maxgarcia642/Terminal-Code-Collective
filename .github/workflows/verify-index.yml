@@ -1,0 +1,39 @@
+name: Verify REPO-INDEX
+
+# Every quarter, re-check each GitHub repository that docs/REPO-INDEX.md links
+# to (docs/PROJECT-PLAN.md M0): stars, the licence GitHub detects, archived,
+# last push, and links that no longer resolve. scripts/verify-index.py asks
+# GitHub's search API through `gh`, 20 repositories a query, paced under the
+# limit. It exits 1 when a link no longer resolves or a query keeps failing;
+# the report is kept either way, for a human to read.
+
+on:
+  schedule:
+    - cron: '23 5 1 1,4,7,10 *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Re-check the linked repositories
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Run scripts/verify-index.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify-index.py docs/REPO-INDEX.md --out repo-index-check.json
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: repo-index-check
+          path: repo-index-check.json
+          if-no-files-found: warn
+          retention-days: 90

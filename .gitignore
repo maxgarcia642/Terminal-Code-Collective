@@ -8,5 +8,7 @@ public/pyodide/
 public/wheels/
 .preview.log
 .preview.pid
+# written by every build: the SBOM, the licence ledger, the AI-free report
+build-reports/
 __pycache__/
 *.pyc

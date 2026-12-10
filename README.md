@@ -5,7 +5,8 @@ and C++ coursework, and code you paste or upload. Python and the C++ collective
 run **live in your browser**: the program waits for you to type, Ctrl+C
 interrupts it, and nothing is sent to a server. Java, C, C++, Rust and
 TypeScript run the same way through a small runner on your own computer. No generative AI is used
-anywhere on the site.
+anywhere on the site, and every pull request proves it of the Classic build
+(`npm run check:ai-free`, see "Rails" below).
 
 - First version (2026, generated with Bolt), preserved:
   <https://garciacode-terminalcollective.bolt.host/>
@@ -53,7 +54,7 @@ machine, connected to the same terminal. A browser cannot compile Java or C, so
 those languages need it:
 
 ```bash
-npm install
+npm ci
 npm run local      # builds the site, then serves it with the runner on http://127.0.0.1:8787
 ```
 
@@ -83,14 +84,17 @@ for typing, so it is off unless configured, and the page only mentions it then.
 ## Run it
 
 ```bash
-npm install
+npm ci
 npm run dev        # http://localhost:5173, cross-origin isolated
 ```
 
-`npm install` is followed by `npm run setup:assets` automatically on `dev` and
-`build`: it copies Pyodide into `public/pyodide/` and downloads the three
-wheels ANALYZE needs into `public/wheels/`, checking each against a pinned
-SHA-256 (`scripts/copy-pyodide.mjs`, `scripts/fetch-wheels.mjs`).
+`npm ci` installs exactly what `package-lock.json` pins, each package checked
+against its recorded hash, and changes nothing in the lockfile (constraint C10
+of `docs/PROJECT-PLAN.md`). `npm run setup:assets` follows automatically on
+`dev` and `build`: it copies Pyodide into `public/pyodide/` and downloads the
+three wheels ANALYZE needs into `public/wheels/`, checking each against a
+pinned SHA-256 (`scripts/copy-pyodide.mjs`, `scripts/fetch-wheels.mjs`,
+`scripts/wheels.mjs`).
 
 ### Deploy to Vercel
 
@@ -342,10 +346,43 @@ When the browser does not keep a change or a reset, the window says so. While
 the window is open the rest of the page is inert and Tab stays inside it;
 closing it gives focus back to SETTINGS.
 
+## Rails (milestone M0 of `docs/PROJECT-PLAN.md`)
+
+The plan for an opt-in assistant (ADR-009, proposed) keeps the site as it is
+in a **Classic** lane that stays AI-free, and puts any assistant in an
+**Assist** lane under `src/assist/`, which does not exist yet. These checks
+come first, before any of it is written:
+
+```bash
+npm run build:classic   # the Classic lane (VITE_ASSIST=off, from .env.classic); writes the SBOM after
+npm run check:ai-free   # proves that build AI-free; exit 1 names each finding
+npm run licences        # checks the SBOM against the licence allowlist
+make rails              # the rails tests, then all three
+```
+
+| Check | What fails it | File |
+|---|---|---|
+| The build guard | in the Classic lane, a chunk of the page or of a worker that holds a module under `src/assist/` or a denylisted package (19 names and scopes: the Vercel AI SDK, the OpenAI, Anthropic, Google and Mistral SDKs, WebLLM, Transformers.js, ONNX Runtime, wllama, MCP, Ollama, LangChain, node-llama-cpp) | `lanePlugin` in `scripts/ai-free.mjs`, on the page and the workers by `vite.config.js` |
+| `check:ai-free` | in the built files, any of 24 strings those packages and the providers' APIs leave behind, or a denylisted Python package that ships or is named in the wheel manifest (Pyodide's package list names `openai`, which counts only if its file is in the build; it is not); in the sources, anything outside `src/assist/` that loads it, except one dynamic `import()` in `src/main.js`. A build not marked Classic is refused (exit 2) | `scripts/check-ai-free.mjs`, `scripts/ai-free.mjs` |
+| SBOM | written after every build to `build-reports/sbom.cdx.json` (CycloneDX 1.5): npm's own SBOM of the lockfile, the three wheels with their SHA-256, and the WebAssembly C++, whose hash must match `public/wasm/BUILDINFO.json` | `scripts/sbom.mjs` |
+| Licences | a shipped component under anything but MIT, BSD-*, Apache-2.0, ISC, 0BSD, Unlicense, CC0-1.0, Zlib, or MPL-2.0 for a component used unchanged (Pyodide and the pathspec wheel, each named with how it is used); AGPL, SSPL, BUSL, FSL, Elastic and Commons Clause are blocked. Packages used only in development are listed, never failed | `scripts/licences.mjs`, `scripts/check-licences.mjs` |
+| Known vulnerabilities | OSV-Scanner on `package-lock.json` and the three wheels: any known vulnerability fails. It must first flag a planted vulnerable lockfile | `.github/workflows/rails.yml` |
+| OpenSSF Scorecard | weekly and on every push to `main`; it reports and does not block | `.github/workflows/scorecard.yml` |
+| Dependabot | npm and GitHub Actions, weekly, each new release held back 7 days | `.github/dependabot.yml` |
+| REPO-INDEX links | every link of `docs/REPO-INDEX.md` checked against the GitHub API once a quarter | `.github/workflows/verify-index.yml`, `scripts/verify-index.py` |
+
+`.github/workflows/rails.yml` runs the rails tests, the Classic build,
+`check:ai-free`, the licence check and OSV-Scanner on every pull request. The
+other unit tests, the browser checks and the coursework matrix are not in CI
+yet; they run on a machine with the toolchains (see Tests). The rules an
+Assist lane would have to keep, for keys, consent and logging, are in
+`docs/SECURITY-ASSIST.md`.
+
 ## Tests
 
 ```bash
-npm test                 # strict type-check + 247 unit tests
+npm test                 # strict type-check + 333 unit tests
+npm run test:rails       # the 86 tests of the M0 rails alone, in about 5 seconds
 npm run test:e2e         # 18 checks in headless Chromium against a preview (needs Playwright)
 npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
@@ -367,6 +404,7 @@ npm run build && npm run test:matrix   # all 46 coursework programs, typed throu
 | Turtle stand-in geometry, text, timers and mainloop | `tests/unit/turtle.test.js` |
 | Ruff catches the D2 pattern; the repaired collective is clean | `tests/unit/analysis.test.js` |
 | Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, Brainfuck, ANALYZE without network, SETTINGS kept after a reload with a site's value locked; SETTINGS keeping Tab inside and giving focus back, its small text at 4.5:1 or better, a change in another tab kept, a failed reset reported, a site's invalid enforced value still locked and a failing site file named; the runner's language names shown as text, never as markup | `tests/e2e/live.e2e.mjs` |
+| The rails: the lane each mode builds and the guard on the page and every worker; the guard in real Vite builds (a planted `openai` package and an import of Assist code each fail the build; Assist's dynamic `import()` is dropped from the Classic build and kept in the full one); every signature, denylisted package and Python package planted in a build; each way of loading `src/assist/` from outside it; the commands' exit codes; the licence rules (SPDX OR, AND and WITH; blocked, unlisted, missing and unreadable licences; MPL-2.0 only where it ships unchanged); what the SBOM adds, and a WebAssembly file its record does not describe refused | `tests/unit/rails.test.js` |
 
 Measured on Windows 11 with Python 3.12, JDK 21, MSVC 2022, Rust 1.98 and
 Node 24 (21 November 2026): 87 of 87, 13 of 13, and 53 of 53. A toolchain that
@@ -390,7 +428,14 @@ afterwards, it passed each time as a program whose output varies. With the
 fixes from the bot reviews of that version (also 8 December, still 3.2.0)
 the unit tests are 247 of 247, the browser checks 18 of 18 and the matrix 53
 of 53; each fix was switched off in turn, and the unit tests caught 33 of
-33 such breakages, the browser checks 13 of 13.
+33 such breakages, the browser checks 13 of 13. With the M0 rails (9 December
+2026, still 3.2.0) the unit tests are 333 of 333, 86 of them the rails tests,
+and the browser checks 18 of 18 on the Classic build and on the full one,
+whose files the output check also reads clean. Each check of the rails was
+switched off in turn, and the rails tests caught 60 of 60 such breakages. The
+coursework matrix was not run again: the page changed only in its lane mark
+and in two setup hints shown when there is no runner, which the matrix never
+reaches.
 
 ## ANALYZE
 
@@ -429,8 +474,15 @@ runner/             the local runner: languages, sessions, settings, and workspa
 src/siteSettings.js the page's settings: built-in values, the site's file, yours
 supabase/functions/ tier 2: edge function and the shared router
 backend/            docker compose for Piston, Judge0, Caddy, Uptime Kuma
-scripts/            asset setup, code generation, sync, wasm build, language check
-docs/adr/           eight architecture decision records
+scripts/            asset setup, code generation, sync, wasm build, language check; the M0 rails
+                    (ai-free, check-ai-free, sbom, licences, check-licences, wheels) and the
+                    REPO-INDEX verifier (verify-index.py)
+docs/adr/           nine architecture decision records (ADR-009 is proposed)
+docs/PROJECT-PLAN.md      milestones M0–M9 with exit criteria, risks and decisions
+docs/REPO-INDEX.md        the repositories the plan draws on, with licence and status
+docs/SECURITY-ASSIST.md   the rules an Assist lane must keep: keys, consent, logging
+.github/            CI: the rails, OpenSSF Scorecard, the quarterly index check; Dependabot
+build-reports/      not committed: the SBOM of the last build, the licence ledger, the AI-free report
 ```
 
 ## Not built
@@ -454,6 +506,10 @@ docs/adr/           eight architecture decision records
   `runner/languages.mjs` and a typed-input test; none is listed until it has both.
 - `PLANNED` clang-tidy, cppcheck and PMD as backend analyzers.
 - `PLANNED` Repository import by URL with secret scanning (Gitleaks CLI).
+- `PLANNED` (proposed in ADR-009) The Assist lane: an opt-in, Cursor-class
+  assistant (chat, inline edit with diff review, an agent with checkpoints,
+  Tab completion) that uses the user's own cloud keys or local models. The
+  Classic lane stays AI-free. Plan and exit criteria: `docs/PROJECT-PLAN.md`.
 - The turtle stand-in ignores keyboard and mouse events and does not draw the
   turtle's shape. Nothing in the coursework uses either.
 
@@ -461,4 +517,5 @@ docs/adr/           eight architecture decision records
 
 MIT — see `LICENSE`. Pyodide (MPL-2.0) is served unmodified. Judge0 (GPL-3.0)
 runs as a separate service and is never vendored (ADR-003). The analysis
-wheels are MIT, BSD-2-Clause and MPL-2.0.
+wheels are MIT, BSD-2-Clause and MPL-2.0. `npm run licences` checks every
+component the site ships against the plan's allowlist (see Rails).
