@@ -362,8 +362,8 @@ make rails              # the rails tests, then all three
 
 | Check | What fails it | File |
 |---|---|---|
-| The build guard | in the Classic lane, a chunk of the page or of a worker that holds a module under `src/assist/` or a denylisted package (19 names and scopes: the Vercel AI SDK, the OpenAI, Anthropic, Google and Mistral SDKs, WebLLM, Transformers.js, ONNX Runtime, wllama, MCP, Ollama, LangChain, node-llama-cpp) | `lanePlugin` in `scripts/ai-free.mjs`, on the page and the workers by `vite.config.js` |
-| `check:ai-free` | in the built files, any of 24 strings those packages and the providers' APIs leave behind, or a denylisted Python package that ships or is named in the wheel manifest (Pyodide's package list names `openai`, which counts only if its file is in the build; it is not); in the sources, anything outside `src/assist/` that loads it, except one dynamic `import()` in `src/main.js`. A build not marked Classic is refused (exit 2) | `scripts/check-ai-free.mjs`, `scripts/ai-free.mjs` |
+| The build guard | in the Classic lane, a chunk of the page or of a worker that holds a module under `src/assist/` or a denylisted package (19 names and scopes: the Vercel AI SDK, the OpenAI, Anthropic, Google and Mistral SDKs, WebLLM, Transformers.js, ONNX Runtime, wllama, MCP, Ollama, LangChain, node-llama-cpp). Before that, `npm run build:classic` itself refuses to start when a `VITE_ASSIST` in the environment or in `.env.classic.local` would override `.env.classic` | `lanePlugin` and `laneOfBuild` in `scripts/ai-free.mjs`, on the page and the workers by `vite.config.js` |
+| `check:ai-free` | in the built files, any of 24 strings those packages and the providers' APIs leave behind, or a denylisted Python package that ships or is named in the wheel manifest (Pyodide's package list names `openai`, which counts only if its file is in the build; it is not); in the sources and in `public/`, which every build copies as it is, anything outside `src/assist/` that loads it, except one dynamic `import()` in `src/main.js`. A build not marked Classic is refused (exit 2) | `scripts/check-ai-free.mjs`, `scripts/ai-free.mjs` |
 | SBOM | written after every build to `build-reports/sbom.cdx.json` (CycloneDX 1.5): npm's own SBOM of the lockfile, the three wheels with their SHA-256, and the WebAssembly C++, whose hash must match `public/wasm/BUILDINFO.json` | `scripts/sbom.mjs` |
 | Licences | a shipped component under anything but MIT, BSD-*, Apache-2.0, ISC, 0BSD, Unlicense, CC0-1.0, Zlib, or MPL-2.0 for a component used unchanged (Pyodide and the pathspec wheel, each named with how it is used); AGPL, SSPL, BUSL, FSL, Elastic and Commons Clause are blocked. Packages used only in development are listed, never failed | `scripts/licences.mjs`, `scripts/check-licences.mjs` |
 | Known vulnerabilities | OSV-Scanner on `package-lock.json` and the three wheels: any known vulnerability fails. It must first flag a planted vulnerable lockfile | `.github/workflows/rails.yml` |
@@ -381,8 +381,8 @@ Assist lane would have to keep, for keys, consent and logging, are in
 ## Tests
 
 ```bash
-npm test                 # strict type-check + 333 unit tests
-npm run test:rails       # the 86 tests of the M0 rails alone, in about 5 seconds
+npm test                 # strict type-check + 336 unit tests
+npm run test:rails       # the 89 tests of the M0 rails alone, in about 5 seconds
 npm run test:e2e         # 18 checks in headless Chromium against a preview (needs Playwright)
 npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
@@ -435,7 +435,12 @@ whose files the output check also reads clean. Each check of the rails was
 switched off in turn, and the rails tests caught 60 of 60 such breakages. The
 coursework matrix was not run again: the page changed only in its lane mark
 and in two setup hints shown when there is no runner, which the matrix never
-reaches.
+reaches. On 13 December two review findings were fixed: `npm run
+build:classic` now refuses a `VITE_ASSIST` that the environment or
+`.env.classic.local` sets over `.env.classic` (tried for real, it stops before
+building), and the import rule also reads `public/`. The unit tests are 336 of
+336, 89 of them the rails tests, and with each fix undone the new tests fail
+(3 of 3).
 
 ## ANALYZE
 

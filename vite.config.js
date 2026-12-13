@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv } from "vite";
-import { laneFromEnv, lanePlugin } from "./scripts/ai-free.mjs";
+import { laneOfBuild, lanePlugin } from "./scripts/ai-free.mjs";
 
 // Cross-origin isolation is what makes SharedArrayBuffer available, and
 // SharedArrayBuffer is what lets a worker block on input() until you type.
@@ -16,7 +16,9 @@ export default defineConfig(({ mode }) => {
   // Two lanes (ADR-009). `npm run build:classic` is mode "classic", whose
   // .env.classic sets VITE_ASSIST=off: the AI-free build, which the plugin
   // guards for the page and for every worker. Any other build is the full site.
-  const lane = laneFromEnv(loadEnv(mode, root, "VITE_"));
+  // A VITE_ASSIST from the environment or .env.classic.local would win over
+  // .env.classic, so laneOfBuild refuses such a Classic build.
+  const lane = laneOfBuild(mode, loadEnv(mode, root, "VITE_"));
   return {
     plugins: [lanePlugin({ lane, root })],
     server: { headers: isolation },

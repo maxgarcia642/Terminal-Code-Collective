@@ -11,7 +11,9 @@
  *   for its workers. It writes the lane into index.html
  *   (<meta name="tcc-lane" content="classic">) and, in the Classic lane,
  *   fails the build when a chunk holds a denylisted package or any module
- *   under src/assist/.
+ *   under src/assist/. laneOfBuild() makes sure `vite build --mode classic`
+ *   is that lane: it refuses a VITE_ASSIST that the environment or
+ *   .env.classic.local sets over .env.classic.
  * - scanDist() reads every file of a finished build for the strings those
  *   packages and the providers' APIs leave behind, and every Python package
  *   file for a denylisted name. scripts/check-ai-free.mjs runs it on dist/.
@@ -29,6 +31,25 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 /** The lane of a build: "classic" when VITE_ASSIST is "off", otherwise "full". */
 export function laneFromEnv(env) {
   return env?.VITE_ASSIST === "off" ? "classic" : "full";
+}
+
+/**
+ * The lane of a build in `mode`, from the env Vite loaded for it. Mode
+ * "classic" (`npm run build:classic`) must be the Classic lane. Its
+ * .env.classic sets VITE_ASSIST=off, but Vite lets a VITE_ASSIST already in
+ * the environment, or one in .env.classic.local, win over that file. Built
+ * anyway, that would be the full site under the Classic name with the guard
+ * off, so it is refused.
+ */
+export function laneOfBuild(mode, env) {
+  const lane = laneFromEnv(env);
+  if (mode === "classic" && lane !== "classic") {
+    throw new Error(
+      `tcc-lane: \`vite build --mode classic\` needs VITE_ASSIST=off, but VITE_ASSIST is ${JSON.stringify(env?.VITE_ASSIST ?? null)}. ` +
+        "A VITE_ASSIST set in the environment or in .env.classic.local overrides .env.classic; unset it and build again.",
+    );
+  }
+  return lane;
 }
 
 /**
@@ -117,8 +138,11 @@ export const SIGNATURES = [
  */
 export const CATALOGS = ["pyodide/pyodide-lock.json"];
 
-/** Folders and files the import rule reads, from the repository root. */
-export const SOURCE_ROOTS = ["src", "runner", "scripts", "tests", "supabase", "index.html", "vite.config.js"];
+/**
+ * Folders and files the import rule reads, from the repository root. public/
+ * is among them because Vite copies it into every build as it is.
+ */
+export const SOURCE_ROOTS = ["src", "runner", "scripts", "tests", "supabase", "public", "index.html", "vite.config.js"];
 
 const toPosix = (path) => String(path).split(sep).join("/").replace(/\\/g, "/");
 const fold = (path) => (process.platform === "win32" ? path.toLowerCase() : path);

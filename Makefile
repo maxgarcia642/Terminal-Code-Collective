@@ -10,7 +10,7 @@
 # make rails       the M0 gates of docs/PROJECT-PLAN.md: the AI-free Classic build,
 #                  its SBOM and the licence allowlist (CI also runs OSV-Scanner)
 #
-# Requires: node 18+. `make e2e` also needs Playwright with Chromium.
+# Requires: Node 20.19+ or 22.12+ (Vite 8; the unit tests, on Vitest 5, need 22.12+). `make e2e` also needs Playwright with Chromium.
 
 .PHONY: setup dev test e2e wasm generate check-sync sync build rails
 

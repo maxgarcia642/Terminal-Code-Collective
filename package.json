@@ -8,7 +8,7 @@
   "author": "Maximiliano Garcia",
   "homepage": "https://garciacode-terminalcollective.bolt.host/",
   "engines": {
-    "node": ">=18"
+    "node": "^20.19.0 || >=22.12.0"
   },
   "scripts": {
     "setup:assets": "node scripts/copy-pyodide.mjs && node scripts/fetch-wheels.mjs",

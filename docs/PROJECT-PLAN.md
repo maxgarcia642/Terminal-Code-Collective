@@ -152,9 +152,9 @@ Every exit criterion must pass before the next milestone starts. The superprompt
 | Milestone | Goal | Weeks | Depends on | Release |
 |---|---|---|---|---|
 | M0 Rails | Safety, licence and lane rules in place before any AI code | 1 | none | none |
-| M1 Ship v3 | Deploy what exists | 2–4 | M0 | v3.1.0 |
+| M1 Ship v3 | Deploy what exists | 2–4 | M0 | v3.3.0 |
 | M2 Model layer | Any model, any place, one interface | 5–6 | M0 | none |
-| M3 Language intelligence | LSP and tree-sitter, in both lanes | 7–9 | M0 | v3.2.0 |
+| M3 Language intelligence | LSP and tree-sitter, in both lanes | 7–9 | M0 | v3.4.0 |
 | M4 Edit and review | Cmd-K, apply engine, diff review, checkpoints | 10–11 | M2, M3 | none |
 | M5 Agent | Tool loop, MCP, approvals, sandboxes | 12–14 | M4 | v4.0.0-beta.1 |
 | M6 Tab | Ghost-text completion on local or BYOK models | 15–16 | M2 | none |
@@ -344,9 +344,9 @@ The schedule assumes one maintainer working about 8 focused hours a week (A2).
 ```
 Week:  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16 17 18 19 20 21 22 23
 M0     ■
-M1        ■  ■  ■                                                         v3.1.0
+M1        ■  ■  ■                                                         v3.3.0
 M2                 ■  ■
-M3                       ■  ■  ■                                          v3.2.0
+M3                       ■  ■  ■                                          v3.4.0
 M4                                ■  ■
 M5                                      ■  ■  ■                           v4.0.0-beta.1
 M6                                               ■  ■

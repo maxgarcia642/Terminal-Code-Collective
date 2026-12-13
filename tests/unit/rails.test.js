@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { build, loadEnv } from "vite";
-import { forbiddenModule, laneFromEnv, lanePlugin, readLane, scanDist, scanSources } from "../../scripts/ai-free.mjs";
+import { forbiddenModule, laneFromEnv, laneOfBuild, lanePlugin, readLane, scanDist, scanSources } from "../../scripts/ai-free.mjs";
 import { checkSbom, judge, parseSpdx } from "../../scripts/licences.mjs";
 import { addComponents, wasmInfo } from "../../scripts/sbom.mjs";
 import { WHEELS } from "../../scripts/wheels.mjs";
@@ -51,6 +51,29 @@ describe("the two lanes", () => {
   it(".env.classic makes `vite build --mode classic` the Classic lane", () => {
     expect(loadEnv("classic", ROOT, "VITE_").VITE_ASSIST).toBe("off");
     expect(laneFromEnv(loadEnv("production", ROOT, "VITE_"))).toBe("full");
+  });
+
+  // Vite lets a VITE_ASSIST already in the environment, or one in
+  // .env.classic.local, win over .env.classic. Built anyway, that would be the
+  // full site under the Classic name, with the guard off.
+  it("refuses `vite build --mode classic` when the environment or .env.classic.local overrides VITE_ASSIST=off", async () => {
+    const { default: config } = await import("../../vite.config.js");
+    const saved = process.env.VITE_ASSIST;
+    try {
+      for (const value of ["on", "true", "1"]) {
+        process.env.VITE_ASSIST = value;
+        expect(loadEnv("classic", ROOT, "VITE_").VITE_ASSIST).toBe(value);
+        expect(() => config({ mode: "classic", command: "build" })).toThrow(/needs VITE_ASSIST=off/);
+        expect(laneOfBuild("production", { VITE_ASSIST: value })).toBe("full");
+      }
+      delete process.env.VITE_ASSIST;
+      expect(laneOfBuild("classic", loadEnv("classic", ROOT, "VITE_"))).toBe("classic");
+      const local = put(tempDir(), { ".env.classic": "VITE_ASSIST=off\n", ".env.classic.local": "VITE_ASSIST=on\n" });
+      expect(() => laneOfBuild("classic", loadEnv("classic", local, "VITE_"))).toThrow(/needs VITE_ASSIST=off/);
+    } finally {
+      if (saved === undefined) delete process.env.VITE_ASSIST;
+      else process.env.VITE_ASSIST = saved;
+    }
   });
 
   it("package.json builds the Classic lane and writes an SBOM after every build", () => {
@@ -354,6 +377,9 @@ describe("the import rule (scanSources)", () => {
     ["scripts/tool.cjs", `const x = require("../src/${A}/x.js");\n`],
     ["tests/e2e/live.e2e.mjs", `import { x } from "/src/${A}/x.js";\n`],
     ["index.html", `<script type="module" src="/src/${A}/main.js"></script>\n`],
+    // public/ is copied into every build as it is.
+    ["public/loader.js", `import("/src/${A}/x.js");\n`],
+    ["public/embed.html", `<script type="module" src="../src/${A}/main.js"></script>\n`],
   ])("catches %s loading src/assist/: %s", (file, source) => {
     const { findings } = scanSources(repo({ [file]: source }));
     expect(findings).toHaveLength(1);
