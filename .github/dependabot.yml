@@ -1,0 +1,20 @@
+# Dependency updates (docs/PROJECT-PLAN.md M0, constraint C10): a new release
+# waits 7 days before Dependabot proposes it, so that a compromised release has
+# time to be found and pulled first. Every proposal is a pull request, gated
+# by .github/workflows/rails.yml like any other.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5

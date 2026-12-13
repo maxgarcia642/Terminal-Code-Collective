@@ -1,0 +1,122 @@
+name: Rails
+
+# The M0 gates of docs/PROJECT-PLAN.md, each of which blocks a merge (§7.2):
+#
+#   ai-free   the Classic build (npm run build:classic) holds no model,
+#             inference runtime, provider SDK or completion call
+#             (scripts/ai-free.mjs, scripts/check-ai-free.mjs); its SBOM
+#             (scripts/sbom.mjs) passes the licence allowlist
+#             (scripts/check-licences.mjs)
+#   osv       no known vulnerability in package-lock.json or in the Python
+#             wheels ANALYZE serves (scripts/wheels.mjs)
+#
+# Each gate is first shown a planted breach and must catch it: the negative
+# tests in tests/unit/rails.test.js, and a planted vulnerable lockfile for
+# OSV-Scanner. Linux only. The full unit suite and the browser checks are not
+# run here yet: their Linux paths have not been tried (see the M0 report).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: rails-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ai-free:
+    name: AI-free Classic build, SBOM and licences
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Install the locked dependencies
+        # Constraint C10: exactly what package-lock.json pins. No install
+        # scripts: the only packages that have one are fsevents, for macOS.
+        run: npm ci --ignore-scripts
+      - name: The gates catch what they are for (negative tests)
+        run: npm run test:rails
+      - name: Classic build, then its SBOM
+        run: npm run build:classic
+      - name: AI-free check of the Classic build
+        run: npm run check:ai-free
+      - name: Licence allowlist on the SBOM
+        run: npm run licences
+      - name: Keep the reports (SBOM, licence ledger, AI-free report)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-reports
+          path: build-reports/
+          if-no-files-found: warn
+          retention-days: 30
+
+  osv:
+    name: Known vulnerabilities (OSV-Scanner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      OSV_SCANNER_VERSION: 2.7.1
+      # sha256 of osv-scanner_linux_amd64 as the release page gives it.
+      OSV_SCANNER_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Install osv-scanner (pinned release, checksum checked)
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "${RUNNER_TEMP}/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SCANNER_SHA256}  ${RUNNER_TEMP}/osv-scanner" | sha256sum --check --strict
+          chmod +x "${RUNNER_TEMP}/osv-scanner"
+          "${RUNNER_TEMP}/osv-scanner" --version
+      - name: The scanner flags a planted vulnerable package
+        # lodash 4.17.15 has published advisories (prototype pollution and
+        # command injection). The lockfile is written here, not committed, so
+        # that nothing in the repository depends on it.
+        run: |
+          set -uo pipefail
+          mkdir -p "${RUNNER_TEMP}/planted"
+          printf '%s\n' '{"name":"planted","lockfileVersion":3,"requires":true,"packages":{"":{"name":"planted","dependencies":{"lodash":"4.17.15"}},"node_modules/lodash":{"version":"4.17.15","resolved":"https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz"}}}' \
+            > "${RUNNER_TEMP}/planted/package-lock.json"
+          # GitHub runs this with `bash -e`, which `set -uo` leaves on: the
+          # expected exit 1 needs `|| code=$?` to reach the check below.
+          code=0
+          "${RUNNER_TEMP}/osv-scanner" scan source --lockfile="${RUNNER_TEMP}/planted/package-lock.json" || code=$?
+          # 1 is "vulnerabilities found"; 0 would be a scanner that missed a
+          # known one, and 127 or 128 a scan that did not happen.
+          if [ "${code}" -ne 1 ]; then
+            echo "::error::osv-scanner exited ${code} on the planted lodash 4.17.15 (expected 1): the gate is not working"
+            exit 1
+          fi
+      - name: List the Python wheels ANALYZE serves
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/wheels"
+          node --input-type=module -e 'import { WHEELS } from "./scripts/wheels.mjs"; for (const w of WHEELS) console.log(w.name + "==" + w.version);' \
+            > "${RUNNER_TEMP}/wheels/requirements.txt"
+          cat "${RUNNER_TEMP}/wheels/requirements.txt"
+      - name: package-lock.json and the wheels
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/osv-scanner" scan source \
+            --lockfile=package-lock.json \
+            --lockfile="${RUNNER_TEMP}/wheels/requirements.txt"

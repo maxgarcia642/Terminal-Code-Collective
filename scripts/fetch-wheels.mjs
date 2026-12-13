@@ -12,31 +12,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+// Names, versions, hashes and licences: lizard MIT · pygments BSD-2-Clause ·
+// pathspec MPL-2.0 (unmodified).
+import { WHEELS } from "./wheels.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dst = join(root, "public/wheels");
-
-// Licenses: lizard MIT · pygments BSD-2-Clause · pathspec MPL-2.0 (unmodified).
-const WHEELS = [
-  {
-    name: "lizard",
-    version: "1.26.1",
-    file: "lizard-1.26.1-py2.py3-none-any.whl",
-    sha256: "344e2bfb1b41d31207223ba844fac1f84da80053edf901b3df4ee051b152d0f5",
-  },
-  {
-    name: "pygments",
-    version: "2.21.0",
-    file: "pygments-2.21.0-py3-none-any.whl",
-    sha256: "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9",
-  },
-  {
-    name: "pathspec",
-    version: "1.1.1",
-    file: "pathspec-1.1.1-py3-none-any.whl",
-    sha256: "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189",
-  },
-];
 
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 
@@ -66,6 +47,10 @@ for (const w of WHEELS) {
 }
 writeFileSync(
   join(dst, "manifest.json"),
-  JSON.stringify({ wheels: WHEELS.map(({ name, version, file, sha256 }) => ({ name, version, file, sha256 })) }, null, 2) + "\n",
+  JSON.stringify(
+    { wheels: WHEELS.map(({ name, version, file, sha256, license }) => ({ name, version, file, sha256, license })) },
+    null,
+    2,
+  ) + "\n",
 );
 console.log(`wheels ready in public/wheels/ (${WHEELS.length})`);

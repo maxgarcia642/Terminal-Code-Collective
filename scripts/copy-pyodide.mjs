@@ -27,7 +27,7 @@ const FILES = [
 ];
 
 if (!existsSync(src)) {
-  console.error("node_modules/pyodide is missing — run npm install first.");
+  console.error("node_modules/pyodide is missing — run npm ci first.");
   process.exit(1);
 }
 mkdirSync(dst, { recursive: true });

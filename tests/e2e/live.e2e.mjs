@@ -226,6 +226,7 @@ await check("Java tab without the local runner says how to get live input, inste
   await page.click('[data-tab="java"]');
   await page.click("#execute-btn");
   await waitFor(page, "needs the local runner", { timeout: 5000 });
+  await waitFor(page, "npm ci", { timeout: 5000 });
   await waitFor(page, "npm run local", { timeout: 5000 });
   await page.close();
 });
