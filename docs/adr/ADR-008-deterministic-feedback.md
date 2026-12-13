@@ -1,6 +1,7 @@
 # ADR-008 — ANALYZE is rules and counts, never a model
 
-**Status:** Accepted · built · **Date:** 2026-11-17
+**Status:** Accepted · built · since 2026-12-13 it governs the Classic lane
+(ADR-009) · **Date:** 2026-11-17
 
 ## Context
 The site's founding rule is feedback without generative AI. The first version

@@ -31,7 +31,7 @@ Put this file in the TCC repository as `docs/PROJECT-PLAN.md`.
   - Prompt injection that turns agent tools against the user.
   - Upstream churn. Roo Code and Void were archived in 2026, and Aider has had no push since May 2026.
 - **Max needs to decide three things now** (details in §11.4):
-  - Approve ADR-009, the two-lane split.
+  - Approve ADR-009, the two-lane split. Approved on 13 December 2026.
   - Choose how users' keys reach providers (OD-1).
   - Set the hosting budget (OD-5).
 
@@ -104,7 +104,7 @@ These rules govern every change. The superprompt repeats them word for word.
 
 ---
 
-## 3. Key decision: two lanes (ADR-009, proposed)
+## 3. Key decision: two lanes (ADR-009, accepted 13 December 2026)
 
 **Context.** ADR-008 banned generative AI from the product. That matched the research paper's argument and kept feedback trustworthy. Max now wants TCC as close to Cursor as possible, with cloud and local models working together.
 
@@ -531,8 +531,8 @@ L = likelihood, I = impact (High / Medium / Low). The owner of every risk is Max
 | D-05 | Nov 2026 | ANALYZE is deterministic, using Ruff and Lizard (ADR-008) | Done; now scoped to Classic by ADR-009 |
 | D-06 | Nov 2026 | Two standalone repositories; TCC vendors OSC's collectives and checks they stay in sync | Done |
 | D-07 | Nov 2026 | Keep the footer link to the Bolt site, and never change the Bolt deployment without Max | Standing |
-| D-08 | Dec 2026 | Two lanes, Classic and Assist (ADR-009) | **Proposed** |
-| D-09 | Dec 2026 | Build Assist on libraries and protocols (AI SDK, MCP, LSP, CodeMirror), not on a fork of an assistant | **Proposed** |
+| D-08 | Dec 2026 | Two lanes, Classic and Assist (ADR-009) | **Accepted**, 13 Dec 2026 |
+| D-09 | Dec 2026 | Build Assist on libraries and protocols (AI SDK, MCP, LSP, CodeMirror), not on a fork of an assistant | **Accepted**, 13 Dec 2026, as part of ADR-009 |
 | D-10 | Dec 2026 | No LiteLLM in the critical path. If a server gateway is needed, use a pinned Bifrost or Portkey build | **Proposed** |
 
 ### 11.4 Open decisions

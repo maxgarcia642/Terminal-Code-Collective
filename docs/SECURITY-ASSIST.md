@@ -1,7 +1,7 @@
 # Security rules for the Assist lane
 
 **Status:** rules for code that does not exist yet. The Assist lane of ADR-009
-(proposed) is not built: nothing in this repository calls a model. This file
+(accepted) is not built: nothing in this repository calls a model. This file
 is the M0 deliverable of `docs/PROJECT-PLAN.md`. It fixes, before any Assist
 code is written, where a key may go, how it is kept, what needs the user's
 consent, and what may never be logged. Each rule names the check that holds it

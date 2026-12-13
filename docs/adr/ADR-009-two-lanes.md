@@ -1,7 +1,7 @@
 # ADR-009 — Two lanes: Classic stays AI-free, Assist is opt-in
 
-**Status:** Proposed, awaiting Max's sign-off · the M0 checks are built, Assist
-is not · **Date:** 2026-12-08
+**Status:** Accepted · Max signed it off on 2026-12-13 · the M0 checks are
+built, Assist is not · **Date:** 2026-12-08
 
 ## Context
 The site's founding rule is no generative AI, and ADR-008 applies it to
@@ -51,7 +51,7 @@ unless marked `PLANNED`):
 - Classic can ship on its own with a provable AI-free claim.
 - Assist adds risks: keys, prompt injection and the supply chain. Constraints
   C8–C10 in `docs/PROJECT-PLAN.md` handle them.
-- If this ADR is accepted, ADR-008's scope narrows to the Classic lane.
+- ADR-008's scope narrows to the Classic lane; its status line says so.
 
 ## Verified by
 - `tests/unit/rails.test.js`: each check is shown a planted breach and

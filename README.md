@@ -348,7 +348,7 @@ closing it gives focus back to SETTINGS.
 
 ## Rails (milestone M0 of `docs/PROJECT-PLAN.md`)
 
-The plan for an opt-in assistant (ADR-009, proposed) keeps the site as it is
+The plan for an opt-in assistant (ADR-009, accepted) keeps the site as it is
 in a **Classic** lane that stays AI-free, and puts any assistant in an
 **Assist** lane under `src/assist/`, which does not exist yet. These checks
 come first, before any of it is written:
@@ -477,7 +477,7 @@ backend/            docker compose for Piston, Judge0, Caddy, Uptime Kuma
 scripts/            asset setup, code generation, sync, wasm build, language check; the M0 rails
                     (ai-free, check-ai-free, sbom, licences, check-licences, wheels) and the
                     REPO-INDEX verifier (verify-index.py)
-docs/adr/           nine architecture decision records (ADR-009 is proposed)
+docs/adr/           nine architecture decision records (ADR-009 is accepted)
 docs/PROJECT-PLAN.md      milestones M0–M9 with exit criteria, risks and decisions
 docs/REPO-INDEX.md        the repositories the plan draws on, with licence and status
 docs/SECURITY-ASSIST.md   the rules an Assist lane must keep: keys, consent, logging
@@ -506,7 +506,7 @@ build-reports/      not committed: the SBOM of the last build, the licence ledge
   `runner/languages.mjs` and a typed-input test; none is listed until it has both.
 - `PLANNED` clang-tidy, cppcheck and PMD as backend analyzers.
 - `PLANNED` Repository import by URL with secret scanning (Gitleaks CLI).
-- `PLANNED` (proposed in ADR-009) The Assist lane: an opt-in, Cursor-class
+- `PLANNED` (ADR-009, accepted) The Assist lane: an opt-in, Cursor-class
   assistant (chat, inline edit with diff review, an agent with checkpoints,
   Tab completion) that uses the user's own cloud keys or local models. The
   Classic lane stays AI-free. Plan and exit criteria: `docs/PROJECT-PLAN.md`.
