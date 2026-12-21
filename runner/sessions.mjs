@@ -54,10 +54,17 @@ export function childEnvironment(source = process.env, extra = {}) {
   return { ...env, ...extra };
 }
 
+// Programs a taskkill is working on. Windows needs a moment to stop a program,
+// and asking again meanwhile would only start another taskkill beside the first.
+const beingStopped = new WeakSet();
+
 export function killTree(child) {
   if (!child || child.exitCode !== null || !child.pid) return;
   if (process.platform === "win32") {
-    spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).on("error", () => {});
+    if (beingStopped.has(child)) return;
+    beingStopped.add(child);
+    const again = () => beingStopped.delete(child); // it may have failed: the next request tries once more
+    spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).on("error", again).on("exit", again);
   } else {
     try {
       process.kill(-child.pid, "SIGKILL");
@@ -78,6 +85,27 @@ export class SessionError extends Error {
 export function formatBytes(bytes) {
   if (bytes >= 1e6) return `${Number((bytes / 1e6).toFixed(1))} MB`;
   return `${Number((bytes / 1e3).toFixed(1))} KB`;
+}
+
+/** A time limit the way the runner reports it: "60 minutes", "90 seconds". */
+export function formatDuration(ms) {
+  const whole = ms >= 60_000 && ms % 60_000 === 0;
+  const count = whole ? ms / 60_000 : Number((ms / 1000).toFixed(1));
+  return `${count} ${whole ? "minute" : "second"}${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * How long one run may take, in milliseconds: the runner's own limit, or less
+ * when the request asks for less. A limit that is not one is refused, since the
+ * program would otherwise run on for an hour while whoever asked thinks it
+ * cannot; that goes for null too, which is what JSON makes of NaN.
+ */
+function runLimit(seconds, wallMs) {
+  if (seconds === undefined) return wallMs;
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 86_400) {
+    throw new SessionError(422, "A run's time limit is a whole number of seconds, from 1 to 86400.");
+  }
+  return Math.min(seconds * 1000, wallMs);
 }
 
 /**
@@ -115,7 +143,11 @@ export class Sessions {
     return session;
   }
 
-  async start({ language, code }) {
+  /**
+   * Starts a program. `seconds`, when given, stops this one after that long,
+   * compiling included, whether or not whoever asked is still there to stop it.
+   */
+  async start({ language, code, seconds }) {
     const id = normalizeLanguage(language);
     const hit = this.toolchains.get(id);
     if (!hit && this.toolchains.off?.has(id)) {
@@ -128,6 +160,7 @@ export class Sessions {
     if (typeof code !== "string" || code.length === 0) throw new SessionError(422, "There is no source to run.");
     const bytes = Buffer.from(code, "utf8");
     if (bytes.length > this.limits.maxSourceBytes) throw new SessionError(413, "That source file is larger than the runner accepts.");
+    const wallMs = runLimit(seconds, this.limits.wallMs);
     if (this.live + this.starting >= this.limits.maxSessions) {
       throw new SessionError(429, `${this.limits.maxSessions} programs are already running. Stop one first.`);
     }
@@ -147,6 +180,7 @@ export class Sessions {
       language: id,
       label: hit.language.label,
       sha256: createHash("sha256").update(bytes).digest("hex"),
+      wallMs,
       dir,
       stage: "starting",
       child: null,
@@ -160,6 +194,8 @@ export class Sessions {
       timers: {},
       startedAt: Date.now(),
     };
+    // Resolves when the program has ended and its folder is gone.
+    session.cleared = new Promise((resolve) => (session.clear = resolve));
     this.sessions.set(session.id, session);
 
     try {
@@ -171,7 +207,7 @@ export class Sessions {
       return this.summary(session);
     }
 
-    session.timers.wall = setTimeout(() => this.stop(session, `stopped after ${Math.round(this.limits.wallMs / 60000)} minutes`), this.limits.wallMs);
+    session.timers.wall = setTimeout(() => this.stop(session, `stopped after ${formatDuration(wallMs)}`), wallMs);
     const env = childEnvironment(process.env, plan.env);
     if (plan.compile) this.compile(session, plan, env);
     else this.run(session, plan, env);
@@ -179,7 +215,7 @@ export class Sessions {
   }
 
   summary(session) {
-    return { id: session.id, language: session.language, label: session.label, sha256: session.sha256 };
+    return { id: session.id, language: session.language, label: session.label, sha256: session.sha256, seconds: session.wallMs / 1000 };
   }
 
   compile(session, plan, env) {
@@ -220,6 +256,12 @@ export class Sessions {
     session.child = child;
     const decoders = { out: new StringDecoder("utf8"), err: new StringDecoder("utf8") };
     const take = (type) => (chunk) => {
+      // Past the cap nothing more is kept, and the program is being stopped.
+      // Each further chunk used to be kept and to ask for the stop again: a
+      // program that printed without end started hundreds of taskkills on
+      // Windows, which held up the one that was to stop it, and filled the
+      // memory the cap is there to protect.
+      if (session.outputBytes > this.limits.maxOutputBytes) return;
       session.outputBytes += chunk.length;
       const text = decoders[type].write(chunk);
       if (text) this.emit(session, type, text);
@@ -269,12 +311,12 @@ export class Sessions {
 
   touch(session) {
     clearTimeout(session.timers.idle);
-    session.timers.idle = setTimeout(() => this.stop(session, `stopped after ${Math.round(this.limits.idleMs / 60000)} minutes with no input`), this.limits.idleMs);
+    session.timers.idle = setTimeout(() => this.stop(session, `stopped after ${formatDuration(this.limits.idleMs)} with no input`), this.limits.idleMs);
   }
 
   stop(session, reason) {
     if (session.stage === "exited") return;
-    session.stopReason = reason;
+    session.stopReason ??= reason; // the first reason is the one that stopped it
     killTree(session.child);
     // A program that never started has no child to report its own exit.
     if (!session.child) this.finish(session, 130, reason);
@@ -289,7 +331,9 @@ export class Sessions {
     const why = session.stopReason ?? note;
     session.events.push({ seq: session.nextSeq++, type: "exit", code: session.exitCode, ...(why ? { text: why } : {}) });
     this.wake(session);
-    rm(session.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => {});
+    rm(session.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
+      .catch(() => {})
+      .then(session.clear);
     session.timers.purge = setTimeout(() => this.sessions.delete(session.id), this.limits.lingerMs);
     session.timers.purge.unref?.();
   }
@@ -337,10 +381,20 @@ export class Sessions {
     this.stop(this.get(id), "stopped");
   }
 
-  shutdown() {
-    for (const session of this.sessions.values()) {
+  /**
+   * Stops every program. Resolves when they have ended and their folders are
+   * gone, or after `patienceMs`: a runner that closed at once left the source
+   * of whatever was running in the temporary folder.
+   */
+  async shutdown(patienceMs = 5000) {
+    const sessions = [...this.sessions.values()];
+    for (const session of sessions) {
       this.stop(session, "the runner is closing");
       clearTimeout(session.timers.purge);
     }
+    let timer;
+    const patience = new Promise((resolve) => (timer = setTimeout(resolve, patienceMs)));
+    await Promise.race([Promise.all(sessions.map((session) => session.cleared)), patience]);
+    clearTimeout(timer);
   }
 }

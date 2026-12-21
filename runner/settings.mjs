@@ -11,21 +11,26 @@
  * named with --config or TCC_CONFIG: { "maxSessions": 8, "execOrigins": [...] }.
  *
  * The policy file belongs to whoever runs the computer:
- *   Windows  C:\ProgramData\terminal-code-collective\policy.json
+ *   Windows  C:\Program Files\terminal-code-collective\policy.json
  *   macOS    /Library/Application Support/terminal-code-collective/policy.json
  *   others   /etc/terminal-code-collective/policy.json
+ * These are places only an administrator can write to, and that is all that
+ * makes the file the administrator's. C:\ProgramData is not one: every user of
+ * the computer may create a folder there, and a policy can name the program
+ * that runs as Python for everybody else.
  * Its place is fixed, never taken from the environment, so whoever starts the
- * runner cannot point it at another folder. On Windows, when %ProgramData%
- * names a folder other than C:\ProgramData, the policy there is read as well,
- * as a weaker one: on a computer whose ProgramData really is elsewhere, that is
- * where its administrator put it, and a weaker policy can add to the machine's
- * but never take anything away. TCC_POLICY may name one more policy file,
+ * runner cannot point it at another folder. On Windows, when %ProgramFiles%
+ * names a folder other than C:\Program Files, the policy there is read as well,
+ * as a weaker one: on a computer whose Program Files really is elsewhere, that
+ * is where its administrator put it, and a weaker policy can add to the
+ * machine's but never take anything away. TCC_POLICY may name one more policy file,
  * weaker still. A policy holds { "defaults": {...}, "enforced": {...} }:
  * defaults are where everyone starts, enforced values cannot be changed by
  * anybody below it.
  *
  * A policy is used whole or not at all. One that cannot be read, holds anything
- * but "defaults" and "enforced", or enforces a setting that does not exist or a
+ * but "defaults" and "enforced", holds a name twice (JSON would keep the last
+ * and say nothing), or enforces a setting that does not exist or a
  * value that is not valid stops the runner with exit code 2 and says why:
  * running without part of a policy would be running without the limits it
  * sets. So does a TCC_POLICY file that is not there, a flag that asks for
@@ -33,6 +38,10 @@
  * the person typing it is there to fix it. A value that is not valid in the
  * settings file, a variable or a policy's defaults is passed over, named in
  * `problems`, and the next place down is used.
+ *
+ * A variable that is set to nothing counts where nothing is a value: a path is
+ * off, a list of origins has none, a command is looked for on PATH. For a
+ * number, a choice or the languages it is as if the variable were not set.
  *
  * A path in a setting (workspaces, or a command such as pythonCommand that is
  * a path and not a bare name) is read from the folder of the file that names
@@ -125,6 +134,7 @@ const KINDS = {
       return ok(value && namesAFile(value) ? fullPath(value, base) : value);
     },
     takes: () => "a command or a path (empty: look for one)",
+    takesNothing: true,
   },
   path: {
     parse(setting, raw, base) {
@@ -136,6 +146,7 @@ const KINDS = {
       return ok(fullPath(value, base));
     },
     takes: () => "a path to a file (empty: off)",
+    takesNothing: true,
   },
   origins: {
     parse(setting, raw) {
@@ -145,7 +156,8 @@ const KINDS = {
       if (bad.length) return no(`${setting.key}: not an origin (a scheme and a host, nothing after): ${bad.join(", ")}`);
       return ok([...new Set(list.map((origin) => origin.toLowerCase()))].sort());
     },
-    takes: () => "origins such as http://localhost:4173, separated by commas",
+    takes: () => "origins such as http://localhost:4173, separated by commas (empty: none)",
+    takesNothing: true,
   },
   languages: {
     parse(setting, raw) {
@@ -210,8 +222,11 @@ export function setting(key) {
   return found;
 }
 
-/** Where the machine's policy is on Windows. Fixed: nothing in the environment moves it. */
-export const WINDOWS_MACHINE_POLICY = "C:\\ProgramData\\terminal-code-collective\\policy.json";
+/**
+ * Where the machine's policy is on Windows. Fixed: nothing in the environment
+ * moves it. Only an administrator may write there (see the top of this file).
+ */
+export const WINDOWS_MACHINE_POLICY = "C:\\Program Files\\terminal-code-collective\\policy.json";
 
 /**
  * The machine's policy file. Its place is fixed, never read from the
@@ -226,13 +241,13 @@ export function machinePolicyPath(platform = process.platform) {
 }
 
 /**
- * On Windows, the policy file under the folder %ProgramData% names, when that
- * is not C:\ProgramData; otherwise null. It is read as a weaker policy than the
+ * On Windows, the policy file under the folder %ProgramFiles% names, when that
+ * is not C:\Program Files; otherwise null. It is read as a weaker policy than the
  * machine's, since the environment that names it is not the administrator's.
  */
 export function environmentPolicyPath(platform = process.platform, env = process.env) {
   if (platform !== "win32") return null;
-  const folder = env.ProgramData ?? env.PROGRAMDATA;
+  const folder = env.ProgramFiles ?? env.PROGRAMFILES;
   if (typeof folder !== "string" || folder.trim() === "") return null;
   const path = win32.join(folder.trim(), "terminal-code-collective", "policy.json");
   return path.toLowerCase() === WINDOWS_MACHINE_POLICY.toLowerCase() ? null : path;
@@ -272,6 +287,25 @@ export function parseArguments(argv) {
   }
   if (extras.json && !extras.printConfig) throw new SettingsError("--json only goes with --print-config");
   return { flags, ...extras };
+}
+
+/**
+ * A name that one object in this JSON holds twice, or null. JSON.parse keeps
+ * the last and says nothing. The text must have been parsed already: in valid
+ * JSON a colon outside a text follows a name, and nothing else.
+ */
+function repeatedName(text) {
+  const open = [];
+  let last = "";
+  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:]/g)) {
+    if (token === "{" || token === "[") open.push(new Set());
+    else if (token === "}" || token === "]") open.pop();
+    else if (token === ":") {
+      if (open.at(-1).has(last)) return last;
+      open.at(-1).add(last);
+    } else last = JSON.parse(token);
+  }
+  return null;
 }
 
 const show = (value) => (Array.isArray(value) ? (value.length ? value.join(",") : "(none)") : value === "" ? "(empty)" : String(value));
@@ -334,6 +368,8 @@ export function resolveSettings({
     if (policy) {
       const other = Object.keys(data).find((key) => key !== "defaults" && key !== "enforced");
       if (other !== undefined) return unusable(`holds "${other}", which is neither "defaults" nor "enforced"`);
+      const twice = repeatedName(text);
+      if (twice !== null) return unusable(`holds "${twice}" twice, so only the last of them would count`);
       for (const part of ["defaults", "enforced"]) {
         if (data[part] !== undefined && (data[part] === null || typeof data[part] !== "object" || Array.isArray(data[part]))) {
           return unusable(`holds a "${part}" that is not a JSON object`);
@@ -350,7 +386,7 @@ export function resolveSettings({
   const policies = [];
   const readPolicy = (path, where, named = false) => policies.push({ data: readJson(path, where, { named, policy: true }), where, base: dirname(path) });
   if (env.TCC_POLICY) readPolicy(resolve(cwd, env.TCC_POLICY), "policy (TCC_POLICY)", true);
-  if (environmentPolicy) readPolicy(environmentPolicy, "policy (%ProgramData%)");
+  if (environmentPolicy) readPolicy(environmentPolicy, "policy (%ProgramFiles%)");
   readPolicy(machinePolicy, "policy");
   const userFile = readJson(configPath, "settings file", { named: Boolean(env.TCC_CONFIG) });
 
@@ -382,7 +418,7 @@ export function resolveSettings({
   const envLayer = {};
   for (const item of SETTINGS) {
     const raw = env[item.env];
-    if (typeof raw === "string" && raw.trim() !== "") envLayer[item.key] = raw;
+    if (typeof raw === "string" && (raw.trim() !== "" || KINDS[item.kind].takesNothing)) envLayer[item.key] = raw;
   }
 
   for (const { data, where, base } of policies) apply(data?.defaults, POLICY_DEFAULT, `${where} defaults`, base);
@@ -521,7 +557,7 @@ export function helpText() {
     "TCC_RUNNER_TOKEN sets the pairing code (16 to 256 letters, digits, - or _); without it each start makes a new one.",
     "The machine's policy file, which beats everything else:",
     `  ${machinePolicyPath()}`,
-    ...(process.platform === "win32" ? ["  and, weaker, the same file under %ProgramData% when that names another folder."] : []),
+    ...(process.platform === "win32" ? ["  and, weaker, the same file under %ProgramFiles% when that names another folder."] : []),
     "TCC_POLICY names one more policy file, weaker than the machine's.",
     "A policy that cannot be read, or that enforces a value that is not valid, stops the runner.",
   );

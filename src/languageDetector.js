@@ -20,6 +20,7 @@ export const LANGUAGES = {
   BASH: 'bash',
   HASKELL: 'haskell',
   BRAINFUCK: 'brainfuck',
+  SQL: 'sql',
 };
 
 const LANGUAGE_VERSIONS = {
@@ -66,6 +67,24 @@ const API_LANGUAGE_NAMES = {
   [LANGUAGES.HASKELL]: 'haskell',
 };
 
+// How a SQL script opens, once its leading comments are set aside: a statement
+// keyword and then what only SQL puts after it, so that Python's `select = 3`
+// and `with lock as (a, b):` or a shell's `select x in ...` are not taken for
+// one; or psql's \prompt, which the runner reads too.
+const SQL_LEADING_COMMENTS = /^(?:\s*--[^\n]*(?:\n|$)|\s*\/\*[\s\S]*?\*\/)*\s*/;
+const SQL_OPENINGS = [
+  /^select\s+(?!\w+\s+in\s)[\w*'"(]/i,
+  /^insert\s+into\s/i,
+  /^update\s+\S+\s+set\s/i,
+  /^delete\s+from\s/i,
+  /^(?:create|alter|drop)\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+|unlogged\s+|unique\s+|materialized\s+)?(?:table|view|index|function|procedure|trigger|schema|extension|type|domain|sequence|policy|role|user|database)\b/i,
+  /^with\s+(?:recursive\s+)?\w+\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(\s*(?:select|insert|update|delete|values|with|table)\b/i,
+  /^do\s+\$\w*\$/i,
+  /^(?:begin\s*;|(?:begin|start)\s+(?:transaction|work)\b)/i,
+  /^values\s*\(/i,
+  /^\\prompt\s/,
+];
+
 function createLanguageResult(key, confidence, method) {
   return {
     key,
@@ -106,6 +125,7 @@ export function detectLanguage(code, filename = '') {
     'lua': LANGUAGES.LUA,
     'sh': LANGUAGES.BASH,
     'hs': LANGUAGES.HASKELL,
+    'sql': LANGUAGES.SQL,
   };
 
   if (filename) {
@@ -122,6 +142,13 @@ export function detectLanguage(code, filename = '') {
 
   if (code.length >= 3 && /^[+\-<>\[\].,\s]+$/.test(code) && /[\[\].,]/.test(code)) {
     return createLanguageResult(LANGUAGES.BRAINFUCK, 95, 'pattern');
+  }
+  // SQL comes before the scripting languages: `create function` holds the word
+  // "function", which read as JavaScript, and a plain query read as nothing
+  // and so as Python. The runner offers SQL; the page could never reach it.
+  const statement = code.replace(SQL_LEADING_COMMENTS, '');
+  if (SQL_OPENINGS.some((opening) => opening.test(statement))) {
+    return createLanguageResult(LANGUAGES.SQL, 85, 'pattern');
   }
   if (has('public static void main', 'System.out.print', 'import java.')) {
     return createLanguageResult(LANGUAGES.JAVA, 90, 'pattern');
@@ -173,6 +200,7 @@ export function getLanguageDisplayName(language) {
     [LANGUAGES.BASH]: 'Bash',
     [LANGUAGES.HASKELL]: 'Haskell',
     [LANGUAGES.BRAINFUCK]: 'Brainfuck',
+    [LANGUAGES.SQL]: 'SQL',
   };
   return displayNames[key] || key;
 }

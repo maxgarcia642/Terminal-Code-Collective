@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
  * live.e2e.mjs — drives the built site in headless Chromium and checks the
- * things unit tests cannot: real blocking input, Ctrl+C, typewriter pacing,
- * the turtle window, the C++ binary in a worker, ANALYZE, SETTINGS (focus,
- * other tabs, a reset the browser refuses, the site's file), and the runner's
- * language list shown as text.
+ * things unit tests cannot: real blocking input, Ctrl+C, a STOP while Python
+ * loads, typewriter pacing, the turtle window (by sight, by name and by
+ * keyboard), the C++ binary in a worker, uploads, ANALYZE, SETTINGS (focus,
+ * other tabs, a reset the browser refuses, the site's file), and the runner:
+ * one that answers late, and its language list shown as text.
  *
  *   npm run build && npm run preview   (in one terminal)
  *   npm run test:e2e                   (in another)
@@ -167,14 +168,48 @@ await check("Python: turtle clock draws on the canvas and CLOSE returns to the m
     return dark;
   });
   if (inked < 50) throw new Error(`turtle canvas looks blank (${inked} dark pixels)`);
+  // Someone who cannot see the drawing gets its title and the words in it.
+  const title = (await page.textContent("#turtle-title")) ?? "";
+  if (title === "" || (await page.getByRole("img", { name: title }).count()) !== 1) throw new Error("the drawing has no name for a screen reader");
+  const words = (await page.textContent("#turtle-text")) ?? "";
+  if (!/\d{1,2}:\d{2}:\d{2}/.test(words)) throw new Error(`the time drawn in the window is not there as text: ${JSON.stringify(words)}`);
   await page.click("#turtle-close");
   // Closing the window ends mainloop(); the 2018 program then asks for Enter.
   at = await waitFor(page, "Press Enter to return to the main menu...", { from: at, timeout: 6000 });
-  await typeLine(page, "");
+  // Pressed without clicking anywhere first: the keyboard went back to the
+  // terminal. It used to stay on the hidden CLOSE button, and press that.
+  await page.keyboard.press("Enter");
   at = await waitFor(page, "Enter your challenge number (0 to exit):", { from: at, timeout: 6000 });
   await typeLine(page, "0");
   await waitFor(page, "[process exited with code 0]", { from: at });
   await page.close();
+});
+
+await check("Python: STOP while it is still loading ends the run at once, and EXECUTE then runs it", async () => {
+  const context = await browser.newContext();
+  // The largest file arrives late, as it does on a slow line.
+  await context.route("**/pyodide/*.asm.wasm", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    await route.continue();
+  });
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("        [pageerror]", e.message));
+  await page.goto(BASE);
+  await page.waitForFunction(() => window.__tcc !== undefined);
+  await page.click('[data-tab="custom"]');
+  await setCustomCode(page, 'print("ran to the end")\n', "late.py");
+  await page.click("#execute-btn");
+  await page.waitForTimeout(700);
+  await page.click("#output-display");
+  await page.keyboard.press("Control+C");
+  let at = await waitFor(page, "[process exited with code 130]", { timeout: 1500 });
+  if ((await text(page)).includes("ran to the end")) throw new Error("the stopped program ran");
+  await page.waitForTimeout(5000);
+  if ((await text(page)).includes("ran to the end")) throw new Error("the stopped program started once Python had loaded");
+  await page.click("#execute-btn");
+  at = await waitFor(page, "ran to the end", { timeout: 30000 });
+  await waitFor(page, "[process exited with code 0]", { from: at });
+  await context.close();
 });
 
 await check("C++: the PF1 collective runs as WebAssembly with live cin", async () => {
@@ -271,6 +306,47 @@ await check("JavaScript: Node's readline works unchanged (question, then line ev
   await page.keyboard.press("Control+d");
   await waitFor(page, "final 12", { from: at });
   await waitFor(page, "[process exited with code 0]", { from: at });
+  await page.close();
+});
+
+await check("JavaScript: lines and Ctrl+D typed before the program asks reach it in order", async () => {
+  const page = await fresh(browser);
+  await page.click('[data-tab="custom"]');
+  await setCustomCode(
+    page,
+    [
+      "const until = Date.now() + 2500; while (Date.now() < until);",
+      "const lines = [];",
+      'for (let line = prompt(""); line !== null; line = prompt("")) lines.push(line);',
+      'console.log("got " + JSON.stringify(lines));',
+      "",
+    ].join("\n"),
+  );
+  await page.click("#execute-btn");
+  await page.waitForTimeout(400);
+  await page.click("#output-display");
+  await page.keyboard.type("one");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("two");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Control+d");
+  const at = await waitFor(page, 'got ["one","two"]', { timeout: 10000 });
+  await waitFor(page, "[process exited with code 0]", { from: at });
+  await page.close();
+});
+
+await check("Upload: a file can be chosen again after it changed, and a .sql file is SQL", async () => {
+  const page = await fresh(browser);
+  await page.click('[data-tab="custom"]');
+  await setCustomCode(page, 'print("first version")\n', "notes.py");
+  // A browser reports a file only when the choice changes, so the box is emptied.
+  if ((await page.inputValue("#file-input")) !== "") throw new Error("the file box still holds the last choice: the same file chosen again would not be read");
+  await setCustomCode(page, 'print("second version")\n', "notes.py");
+  await setCustomCode(page, "SELECT 1 AS one;\n", "report.sql");
+  const shown = (await page.textContent("#detected-language")) ?? "";
+  if (!shown.includes("SQL")) throw new Error(`a .sql file was taken for: ${shown}`);
+  await page.click("#execute-btn");
+  await waitFor(page, "needs the local runner", { timeout: 5000 });
   await page.close();
 });
 
@@ -492,9 +568,9 @@ await check("SETTINGS: a value the site enforces that is not valid still locks t
   await context.close();
 });
 
-await check("Runner languages: what the runner reports is shown as text, never run as markup", async () => {
+/** A context in which the page is served as the runner serves it: with a token in it. */
+async function servedByRunner() {
   const context = await browser.newContext();
-  // As if the runner served this page: its token in the page, and a runner that answers with markup in its names.
   await context.route(
     (url) => url.pathname === "/" || url.pathname === "/index.html",
     async (route) => {
@@ -503,6 +579,37 @@ await check("Runner languages: what the runner reports is shown as text, never r
       await route.fulfill({ response, body: html });
     },
   );
+  return context;
+}
+
+await check("Runner: EXECUTE pressed before the runner has answered waits for it", async () => {
+  const context = await servedByRunner();
+  const json = (body) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  const java = { id: "java", label: "Java", extensions: ["java"], input: "Scanner", available: true, version: "21", compiled: true };
+  await context.route("**/exec/languages", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await route.fulfill(json({ platform: "test", languages: [java] }));
+  });
+  await context.route("**/exec/run", (route) => route.fulfill(json({ id: "a".repeat(24), language: "java", label: "Java" })));
+  await context.route("**/exec/run/*/events*", (route) =>
+    route.fulfill(json({ events: [{ seq: 0, type: "out", text: "ran on the runner\n" }, { seq: 1, type: "exit", code: 0 }], next: 2, done: true })),
+  );
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("        [pageerror]", e.message));
+  await page.goto(BASE);
+  await page.waitForFunction(() => window.__tcc !== undefined);
+  await page.click('[data-tab="java"]');
+  await page.click("#execute-btn");
+  await page.waitForFunction(() => window.__tcc.status().startsWith("Looking for the local runner"), null, { timeout: 1500 });
+  const at = await waitFor(page, "ran on the runner", { timeout: 8000 });
+  await waitFor(page, "[process exited with code 0]", { from: at });
+  if ((await text(page)).includes("needs the local runner")) throw new Error("the page said that Java needs the runner that was about to answer");
+  await context.close();
+});
+
+await check("Runner languages: what the runner reports is shown as text, never run as markup", async () => {
+  // A runner that answers with markup in its names.
+  const context = await servedByRunner();
   const languages = [
     { id: "java", label: 'Java<img src=x onerror="window.__xss=1">', extensions: ["java"], input: "Scanner<b>in</b>", available: true, version: "<script>window.__xss=2</script>21", compiled: true },
     { id: "rust", label: "Rust<i>x</i>", extensions: ["rs"], input: "read_line", available: false, version: null, compiled: null },

@@ -48,7 +48,10 @@ export function createPiston(opts: PistonOptions): Provider {
       throw new TransportError("piston", `unreachable (${(err as Error).message})`);
     }
     if (!res.ok) throw new TransportError("piston", `runtimes returned HTTP ${res.status}`);
-    const raw = (await res.json()) as Array<{ language: string; version: string; aliases?: string[] }>;
+    // A 200 that is not the list (a proxy's page, a reply cut short) is the
+    // engine failing, not a bug here: it has to move the run to the next one.
+    const raw = (await res.json().catch(() => null)) as Array<{ language: string; version: string; aliases?: string[] }> | null;
+    if (!Array.isArray(raw)) throw new TransportError("piston", "runtimes did not return a list");
     const list = raw.map((r) => ({ language: r.language, version: r.version, aliases: r.aliases ?? [] }));
     cache = { at: Date.now(), list };
     return list;
@@ -101,11 +104,14 @@ export function createPiston(opts: PistonOptions): Provider {
           compileError: body.compile.stderr || body.compile.output || "Compilation failed.",
         });
       }
+      // Every run Piston did carries `run`. Without it nothing ran, and an empty
+      // "Finished with errors" would hide that from the person and the breaker.
+      if (!body.run || typeof body.run !== "object") throw new TransportError("piston", "execute returned no run result");
       return finish("piston", started, {
-        ok: body.run?.code === 0,
-        stdout: body.run?.stdout,
-        stderr: body.run?.stderr,
-        exitCode: body.run?.code ?? null,
+        ok: body.run.code === 0,
+        stdout: body.run.stdout,
+        stderr: body.run.stderr,
+        exitCode: body.run.code ?? null,
       });
     },
   };

@@ -14,8 +14,9 @@
  *   Java 1–17     on this computer through the runner, in the same terminal
  *
  * then one freshly written program per supported language, uploaded as a file.
- * Where native Python gives the same output twice for the same answers, the
- * page's output must contain that output, word for word and in order.
+ * Where a program draws no random numbers and native Python gives the same
+ * output twice for the same answers, the page's output must contain that
+ * output, word for word and in order.
  *
  * MATRIX_ONLY=python-4,java   runs a subset (ids or prefixes).
  * A language whose toolchain is missing is reported as SKIP, never as PASS.
@@ -205,7 +206,7 @@ for (const item of PYTHON) {
     const from = await start(page, "python");
     const result = await answerWhenAsked(page, queue, { from, timeout: item.slow ? 120000 : 60000 });
     check(item.id, result, item.expect);
-    const reference = nativePython(queue);
+    const reference = item.random ? null : nativePython(queue);
     if (reference === null) return "matches its expected text (output varies run to run, so no word-for-word comparison)";
     const missing = firstMissing(reference, result.text);
     if (missing !== -1) throw new Error(`differs from native Python near: ${JSON.stringify(squeeze(reference).slice(Math.max(0, missing - 40), missing + 40))}`);

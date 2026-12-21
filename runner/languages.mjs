@@ -16,8 +16,8 @@
  * does, with \prompt, and has pgTAP for tests.
  *
  * Only languages that the test suite actually exercises are listed
- * (tests/runner/languages.test.mjs runs a program with typed input in each one
- * that is installed). A toolchain that is not installed is reported as missing,
+ * (tests/unit/runner.test.js runs a program with typed input in each one that
+ * is installed). A toolchain that is not installed is reported as missing,
  * never guessed at.
  */
 
@@ -35,6 +35,10 @@ const EXE = WINDOWS ? "program.exe" : "program";
 // See node-stdin.cjs: on Windows it lets a Node program end by itself while its
 // input pipe is still open, as it would in a terminal.
 const NODE_PRELOAD = WINDOWS ? ["--require", join(HERE, "node-stdin.cjs")] : [];
+
+// A Java file's package line. Only comments may stand before it, so a line in a
+// comment or further down that looks like one is not taken for it.
+const JAVA_PACKAGE = /^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*package\s+([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*;/;
 
 function probe(command, args) {
   try {
@@ -176,8 +180,9 @@ function nativePlan(tool, source, cxx) {
     };
   }
   // MSVC: the environment script and the compiler run from one generated .cmd.
-  // _USE_MATH_DEFINES gives M_PI, which the GNU and LLVM libraries define
-  // without being asked; it is a command-line switch, not an edit.
+  // _USE_MATH_DEFINES gives M_PI, which the GNU and LLVM libraries define for
+  // C++ without being asked, and for C under a gnu standard; it is a
+  // command-line switch, not an edit.
   const flags = cxx ? `/EHsc ${msvcCppSwitch(std)} /TP` : [msvcCSwitch(std), "/TC"].filter(Boolean).join(" ");
   return {
     script: {
@@ -253,7 +258,10 @@ export const LANGUAGES = [
     },
     // Compile, then run the class that declares main. The file takes the name of
     // the public class, as javac requires; with no public class it is Main.java.
+    // `-d .` puts a class with a package in that package's folder, and java
+    // finds it there by its full name only.
     plan: (tool, code) => {
+      const packageName = JAVA_PACKAGE.exec(code)?.[1].replace(/\s+/g, "");
       const publicClass = /^\s*public\s+(?:final\s+|abstract\s+)*class\s+([A-Za-z_$][\w$]*)/m.exec(code)?.[1];
       const mainClass =
         /class\s+([A-Za-z_$][\w$]*)[^{]*\{(?:(?!\bclass\s)[\s\S])*?\bstatic\s+void\s+main\s*\(/.exec(code)?.[1] ?? publicClass ?? "Main";
@@ -261,7 +269,7 @@ export const LANGUAGES = [
       return {
         file,
         compile: { command: tool.javac, args: ["-encoding", "UTF-8", "-d", ".", file] },
-        run: { command: tool.command, args: ["-Dfile.encoding=UTF-8", "-cp", ".", mainClass] },
+        run: { command: tool.command, args: ["-Dfile.encoding=UTF-8", "-cp", ".", packageName ? `${packageName}.${mainClass}` : mainClass] },
       };
     },
   },

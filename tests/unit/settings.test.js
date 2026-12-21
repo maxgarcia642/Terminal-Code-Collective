@@ -4,9 +4,9 @@
 
 import { describe, it, expect, afterAll } from "vitest";
 import http from "node:http";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, win32 } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { bodyLimits, createRunner } from "../../runner/server.mjs";
@@ -58,6 +58,23 @@ function place() {
 }
 
 const resolveIn = (p, { argv = [], env = {} } = {}) => resolveSettings({ argv, env, home: p.home, cwd: p.root, machinePolicy: p.machinePolicy });
+
+/** Groups everybody with an account on a Windows computer is in: Everyone, Interactive, Authenticated Users, Users. */
+const EVERYBODY = ["S-1-1-0", "S-1-5-4", "S-1-5-11", "S-1-5-32-545"];
+
+/** Who may create a file or a folder in *folder* itself, on Windows. Reads its permissions; nothing is written. */
+function mayCreateIn(folder) {
+  const rules =
+    "(Get-Acl -LiteralPath $env:TCC_FOLDER).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | " +
+    "Where-Object { $_.AccessControlType -eq 'Allow' -and -not ([int]$_.PropagationFlags -band 2) -and ([int64]$_.FileSystemRights -band 6) } | " +
+    "ForEach-Object { $_.IdentityReference.Value }";
+  const { stdout } = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", rules], {
+    encoding: "utf8",
+    windowsHide: true,
+    env: { ...process.env, TCC_FOLDER: folder },
+  });
+  return stdout.split(/\s+/).filter(Boolean);
+}
 
 describe("the runner's settings", () => {
   it("are built in as the runner has always behaved", () => {
@@ -112,6 +129,21 @@ describe("the runner's settings", () => {
   it("keeps TCC_RUNNER_PORT, the variable the runner has always read", () => {
     const r = resolveIn(place(), { env: { TCC_RUNNER_PORT: "9100" } });
     expect([r.values.port, r.sources.port]).toEqual([9100, ENVIRONMENT]);
+  });
+
+  it("takes a variable set to nothing as --help says: a path is off, origins are none, a command is looked for", () => {
+    const p = place();
+    p.write(p.userFile, { workspaces: "work.json", allowOrigins: ["http://localhost:4173"], execOrigins: ["http://localhost:4173"], pythonCommand: "python3.12", maxSessions: 6, cppStandard: "c++20", languages: ["python"] });
+    const empty = { TCC_RUNNER_WORKSPACES: "", TCC_RUNNER_ALLOW_ORIGINS: "", TCC_RUNNER_EXEC_ORIGINS: " ", TCC_RUNNER_PYTHON_COMMAND: "" };
+    const r = resolveIn(p, { env: { ...empty, TCC_RUNNER_MAX_SESSIONS: "", TCC_RUNNER_CPP_STANDARD: "", TCC_RUNNER_LANGUAGES: "" } });
+    expect(r.problems).toEqual([]);
+    expect(r.values).toMatchObject({ workspaces: "", allowOrigins: [], execOrigins: [], pythonCommand: "" });
+    for (const key of ["workspaces", "allowOrigins", "execOrigins", "pythonCommand"]) expect(r.sources[key], key).toBe(ENVIRONMENT);
+    // Nothing is no number, no choice and no language: the settings file still counts.
+    expect(r.values).toMatchObject({ maxSessions: 6, cppStandard: "c++20", languages: ["python"] });
+    for (const key of ["maxSessions", "cppStandard", "languages"]) expect(r.sources[key], key).toBe(SETTINGS_FILE);
+    // Every setting that --help says may be empty may be emptied, and no other.
+    for (const setting of SETTINGS) expect(/\(empty: /.test(setting.takes()), setting.key).toBe(["path", "origins", "command"].includes(setting.kind));
   });
 
   it("lets the policy enforce a value that nothing below it changes", () => {
@@ -216,22 +248,52 @@ describe("the runner's settings", () => {
   });
 
   it("finds the Windows machine policy in one fixed place, whatever the environment says", () => {
-    // Whoever starts the runner sets %ProgramData%; it must not move the administrator's policy.
-    expect(machinePolicyPath("win32")).toBe("C:\\ProgramData\\terminal-code-collective\\policy.json");
-    expect(machinePolicyPath("win32", { ProgramData: "D:\\Elsewhere" })).toBe(WINDOWS_MACHINE_POLICY);
+    // Whoever starts the runner sets %ProgramFiles%; it must not move the administrator's policy.
+    expect(machinePolicyPath("win32")).toBe("C:\\Program Files\\terminal-code-collective\\policy.json");
+    expect(machinePolicyPath("win32", { ProgramFiles: "D:\\Elsewhere" })).toBe(WINDOWS_MACHINE_POLICY);
     expect(machinePolicyPath("linux")).toBe("/etc/terminal-code-collective/policy.json");
     const q = place();
-    const r = resolveSettings({ argv: [], env: { ProgramData: join(q.root, "redirected") }, cwd: q.root, platform: "win32", home: q.home });
+    const r = resolveSettings({ argv: [], env: { ProgramFiles: join(q.root, "redirected") }, cwd: q.root, platform: "win32", home: q.home });
     expect(r.files.find((file) => file.label === "policy").path).toBe(WINDOWS_MACHINE_POLICY);
-    expect(r.files.find((file) => file.label === "policy (%ProgramData%)").path).toBe(join(q.root, "redirected", "terminal-code-collective", "policy.json"));
+    expect(r.files.find((file) => file.label === "policy (%ProgramFiles%)").path).toBe(win32.join(q.root, "redirected", "terminal-code-collective", "policy.json"));
     // The redirected folder's policy is read too, but only as a weaker one.
-    expect(environmentPolicyPath("win32", { ProgramData: "D:\\Elsewhere" })).toBe("D:\\Elsewhere\\terminal-code-collective\\policy.json");
-    expect(environmentPolicyPath("win32", { PROGRAMDATA: "c:\\programdata" })).toBeNull();
+    expect(environmentPolicyPath("win32", { ProgramFiles: "D:\\Elsewhere" })).toBe("D:\\Elsewhere\\terminal-code-collective\\policy.json");
+    expect(environmentPolicyPath("win32", { PROGRAMFILES: "c:\\program files" })).toBeNull();
     expect(environmentPolicyPath("win32", {})).toBeNull();
-    expect(environmentPolicyPath("linux", { ProgramData: "D:\\Elsewhere" })).toBeNull();
+    expect(environmentPolicyPath("linux", { ProgramFiles: "D:\\Elsewhere" })).toBeNull();
   });
 
-  it("reads the %ProgramData% policy as weaker than the machine's: it can add a limit, never lift one", () => {
+  it("keeps the machine's policy where an ordinary user of the computer cannot make one", () => {
+    // Its place is all that makes the file an administrator's, and a policy can
+    // name the program that runs as Python for everybody. C:\ProgramData is no
+    // such place: every user of the computer may create a folder there.
+    const above = dirname(dirname(machinePolicyPath()));
+    if (process.platform === "win32") {
+      const who = mayCreateIn(above);
+      expect(who, "the permissions were read").toContain("S-1-5-32-544"); // the administrators
+      expect(who.filter((sid) => EVERYBODY.includes(sid))).toEqual([]);
+    } else {
+      const { uid, mode } = statSync(above);
+      expect({ owner: uid, othersMayWrite: mode & 0o022 }).toEqual({ owner: 0, othersMayWrite: 0 });
+    }
+  });
+
+  it("stops on a policy that holds a name twice, since only the last would count", () => {
+    const p = place();
+    for (const [text, name] of [
+      ['{"enforced":{"maxSessions":2},"defaults":{},"enforced":{}}', "enforced"],
+      ['{"enforced":{"maxSessions":2,"maxSessions":16}}', "maxSessions"],
+      ['{"enforced":{"maxSessions":2,"max\\u0053essions":16}}', "maxSessions"],
+    ]) {
+      p.write(p.machinePolicy, text);
+      expect(() => resolveIn(p), text).toThrow(new RegExp(`holds "${name}" twice.*does not start without the whole of a policy`));
+    }
+    // The same name in two objects, or inside a text, is no repetition.
+    p.write(p.machinePolicy, '{"defaults":{"maxSessions":3,"pythonCommand":"a \\"maxSessions\\": {b}"},"enforced":{"maxSessions":2}}');
+    expect(resolveIn(p).values).toMatchObject({ maxSessions: 2, pythonCommand: 'a "maxSessions": {b}' });
+  });
+
+  it("reads the %ProgramFiles% policy as weaker than the machine's: it can add a limit, never lift one", () => {
     const p = place();
     const elsewhere = join(p.root, "elsewhere-policy.json");
     p.write(elsewhere, { defaults: { idleMinutes: 5 }, enforced: { execOrigins: ["http://localhost:4173"], maxSessions: 8, runMinutes: 10 } });
@@ -241,7 +303,7 @@ describe("the runner's settings", () => {
     expect(r.values.maxSessions).toBe(2);
     expect([r.values.runMinutes, r.sources.runMinutes]).toEqual([10, ENFORCED]);
     expect([r.values.idleMinutes, r.sources.idleMinutes]).toEqual([5, POLICY_DEFAULT]);
-    expect(r.files.map((file) => file.label)).toEqual(["policy (%ProgramData%)", "policy", "settings file"]);
+    expect(r.files.map((file) => file.label)).toEqual(["policy (%ProgramFiles%)", "policy", "settings file"]);
   });
 
   it("reads a path in a TCC_POLICY file from that file's folder, for its defaults and what it enforces", () => {

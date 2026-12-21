@@ -5,8 +5,9 @@
 // the answer. A runner that needed its input up front, or a toolchain that
 // held the prompt back in a buffer, fails here.
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import http from "node:http";
+import { existsSync } from "node:fs";
 import { createRunner } from "../../runner/server.mjs";
 import { childEnvironment } from "../../runner/sessions.mjs";
 import { LANGUAGES, detectAll } from "../../runner/languages.mjs";
@@ -238,6 +239,29 @@ describe("every language the runner lists", () => {
     );
   }
 
+  it("Java: runs a class that is in a package by its full name, and takes only a real package line for one", () => {
+    const java = LANGUAGES.find((language) => language.id === "java");
+    const mainClass = (code) => java.plan({ command: "java", javac: "javac" }, code).run.args.at(-1);
+    const main = "class Main { public static void main(String[] args) {} }";
+    expect(mainClass(`public ${main}`)).toBe("Main");
+    expect(mainClass(`package school.week3;\n\npublic ${main}`)).toBe("school.week3.Main");
+    expect(mainClass(`// Week 3\n/* a * star\n ** and more */\n\tpackage school . week3 ;\npublic ${main}`)).toBe("school.week3.Main");
+    expect(mainClass(`\uFEFFpackage a;\n${main}`)).toBe("a.Main");
+    expect(mainClass(`/*\npackage no;\n*/\npublic ${main}`)).toBe("Main");
+    expect(mainClass(`public class Main {\n  String s = """\npackage no;\n""";\n  public static void main(String[] args) {}\n}`)).toBe("Main");
+    // Many comments and no package line: answered at once, not after trying every way to divide them.
+    const started = Date.now();
+    expect(mainClass(`${"/* c */ ".repeat(5000)}\npublic ${main}`)).toBe("Main");
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it.skipIf(!toolchains.has("java"))("Java: runs a program that is in a package", async () => {
+    const code = "package school.week3;\n\npublic class Main {\n  public static void main(String[] args) {\n    System.out.println(\"in \" + Main.class.getPackageName());\n  }\n}\n";
+    const result = await converse("java", code, []);
+    expect(result.output).toContain("in school.week3");
+    expect(result.exit, result.output).toBe(0);
+  }, 120_000);
+
   const sql = toolchains.has("sql");
   it("offers SQL wherever the project's own dependencies are installed (PGlite and pgTAP are among them)", () => {
     expect(sql).toBe(true);
@@ -253,9 +277,9 @@ describe("every language the runner lists", () => {
   }, 120_000);
 
   it.skipIf(!sql)("SQL: names the line of the first error, and runs nothing after it", async () => {
-    const code = ["SELECT 1 AS one;", "SELECT *", "  FROM nowhere;", "SELECT 'not reached' AS two;", ""].join("\n");
+    const code = ["SELECT 1 AS one;", "-- a comment above it,", "-- which does not move the line", "SELECT *", "  FROM nowhere;", "SELECT 'not reached' AS two;", ""].join("\n");
     const result = await converse("sql", code, []);
-    expect(result.output).toContain('main.sql:3: ERROR:  relation "nowhere" does not exist');
+    expect(result.output).toContain('main.sql:5: ERROR:  relation "nowhere" does not exist');
     expect(result.output).not.toContain("not reached");
     expect(result.exit, result.output).toBe(1);
   }, 120_000);
@@ -340,6 +364,8 @@ describe.skipIf(!python)("runaway output", () => {
   it("is cut off at the cap instead of filling memory", async () => {
     const small = createRunner({ port: 0, toolchains, limits: { maxOutputBytes: 50_000, pollMs: 2000 } });
     const smallPort = await small.listen();
+    const stops = vi.spyOn(small.sessions, "stop");
+    let kept = 0;
     try {
       const headers = { "x-tcc-token": small.token, "content-type": "application/json" };
       const start = await fetch(`http://127.0.0.1:${smallPort}/exec/run`, { method: "POST", headers, body: JSON.stringify({ language: "python", code: 'while True:\n    print("x" * 1000)\n' }) });
@@ -350,6 +376,7 @@ describe.skipIf(!python)("runaway output", () => {
       while (exit === null) {
         const batch = await (await fetch(`http://127.0.0.1:${smallPort}/exec/run/${id}/events?from=${from}`, { headers })).json();
         from = batch.next;
+        for (const event of batch.events) if (event.type === "out") kept += event.text.length;
         const done = batch.events.find((e) => e.type === "exit");
         if (done) {
           exit = done.code;
@@ -358,8 +385,27 @@ describe.skipIf(!python)("runaway output", () => {
       }
       expect(exit).toBe(130);
       expect(reason).toContain("output");
+      // One chunk may cross the cap; what the program prints until it is gone
+      // is not kept, and does not ask for the stop over and over.
+      expect(kept).toBeGreaterThan(50_000);
+      expect(kept).toBeLessThan(50_000 + 2 * 65_536);
+      expect(stops).toHaveBeenCalledTimes(1);
     } finally {
       await small.close();
     }
+  }, 40_000);
+});
+
+describe.skipIf(!python)("closing the runner while a program runs", () => {
+  it("ends the program and removes its folder before it says it is closed", async () => {
+    const closing = createRunner({ port: 0, toolchains });
+    await closing.listen();
+    const { id } = await closing.sessions.start({ language: "python", code: 'input("still here: ")\n' });
+    const session = closing.sessions.get(id);
+    await expect.poll(() => session.events.some((e) => e.type === "out"), { timeout: 20_000 }).toBe(true);
+    expect(existsSync(session.dir)).toBe(true);
+    await closing.close();
+    expect(session.stage).toBe("exited");
+    expect(existsSync(session.dir)).toBe(false);
   }, 40_000);
 });

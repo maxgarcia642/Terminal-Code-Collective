@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { compare } from "../../scripts/check-languages.mjs";
 import { compareVersions, parseRuntimes, plan } from "../../scripts/install-runtimes.mjs";
+import { PYTHON, PYTHON_STORY } from "../coursework/scripts.mjs";
 import { ROOT } from "./_env.js";
 
 describe("check-languages", () => {
@@ -24,6 +25,18 @@ describe("check-languages", () => {
 
   it("reports installed languages the site does not advertise", () => {
     expect(compare(["python"], runtimes).unlisted).toEqual(["c++", "javascript", "zig"]);
+  });
+});
+
+describe("the coursework matrix", () => {
+  it("marks every Python program that draws random numbers, which no other run can be compared with word for word", () => {
+    const source = readFileSync(`${ROOT}collectives/garcia_python_collective.py`, "utf8");
+    const bodies = [...source.matchAll(/^def challenge(\d+)\(\):\n((?:[ \t].*\n|\n)*)/gm)];
+    expect(bodies.map(([, number]) => Number(number))).toEqual(Array.from({ length: 27 }, (_, i) => i + 1));
+    const random = bodies.filter(([, , body]) => /\brandom\./.test(body)).map(([, number]) => `python-${number}`);
+    expect(random).toContain("python-11");
+    // Challenge 27 is played by its own steps and never compared.
+    expect(PYTHON.filter((item) => item.random).map((item) => item.id)).toEqual(random.filter((id) => id !== PYTHON_STORY.id));
   });
 });
 

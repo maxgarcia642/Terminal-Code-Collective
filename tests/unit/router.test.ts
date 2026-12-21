@@ -159,6 +159,23 @@ describe("Piston client", () => {
     await expect(createPiston({ baseUrl: "http://p", fetch: f }).run(req())).rejects.toBeInstanceOf(TransportError);
   });
 
+  // A proxy's error page, or a reply cut short, arrives with status 200 too.
+  const page = () => new Response("<html>Bad gateway</html>", { status: 200, headers: { "Content-Type": "text/html" } });
+
+  it("treats a 200 that is not a run as a transport failure, not as a program that failed silently", async () => {
+    for (const answer of [() => Response.json({}), () => Response.json({ message: "queued" }), () => Response.json({ run: null }), page]) {
+      const f = (async (url: string) => (url.endsWith("/runtimes") ? Response.json(runtimes) : answer())) as typeof fetch;
+      await expect(createPiston({ baseUrl: "http://p", fetch: f }).run(req())).rejects.toBeInstanceOf(TransportError);
+    }
+  });
+
+  it("treats a 200 that is not the list of runtimes as a transport failure", async () => {
+    for (const answer of [page, () => Response.json({ message: "starting" })]) {
+      const piston = createPiston({ baseUrl: "http://p", fetch: (async () => answer()) as typeof fetch });
+      await expect(piston.runtimes()).rejects.toBeInstanceOf(TransportError);
+    }
+  });
+
   it("sends the engine key the reverse proxy checks", async () => {
     let key: string | null = null;
     const f = (async (_u: string, init?: RequestInit) => {
@@ -198,6 +215,30 @@ describe("Judge0 client", () => {
         : Response.json({ status: { id: 6 }, compile_output: b64("Main.java:3: error") })) as typeof fetch;
     const r = await createJudge0({ baseUrl: "http://j", fetch: f, sleep: async () => {} }).run(req({ language: "java" }));
     expect(r.compileError).toContain("Main.java:3");
+  });
+
+  it("sends a program of any size the edge function takes, accents included, as it was written", async () => {
+    let submitted: any = null;
+    const f = (async (url: string, init?: RequestInit) => {
+      if (!url.includes("/submissions?")) return Response.json({ status: { id: 3 }, stdout: b64("ok"), exit_code: 0 });
+      submitted = JSON.parse(String(init?.body));
+      return Response.json({ token: "t" });
+    }) as typeof fetch;
+    const judge0 = createJudge0({ baseUrl: "http://j", fetch: f, sleep: async () => {} });
+    for (const code of ["é".repeat(LIMITS.codeBytes / 2), "x".repeat(0x8000 - 1) + "€uro", ""]) {
+      await judge0.run(req({ code }));
+      expect(Buffer.from(submitted.source_code, "base64").toString() === code, `${code.length} characters`).toBe(true);
+    }
+  });
+
+  it("treats a 200 that is not JSON as a transport failure, so the router moves on", async () => {
+    const page = (async () => new Response("<html>Bad gateway</html>", { status: 200 })) as typeof fetch;
+    const judge0 = createJudge0({ baseUrl: "http://j", fetch: page, sleep: async () => {} });
+    await expect(judge0.run(req())).rejects.toBeInstanceOf(TransportError);
+    await expect(judge0.runtimes()).rejects.toBeInstanceOf(TransportError);
+
+    const r = await createRouter({ providers: [judge0, fake("piston", async () => ({ stdout: "the next engine" }))] }).execute(req());
+    expect(r.stdout).toBe("the next engine");
   });
 
   it("refuses languages it has no id for, so the router moves on", async () => {

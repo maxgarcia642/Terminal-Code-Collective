@@ -272,7 +272,7 @@ export function createRunner({
     }
     if (req.method === "POST" && path === "/exec/run") {
       const body = await readJson(req, caps.run);
-      return [200, await sessions.start({ language: body.language, code: body.code })];
+      return [200, await sessions.start({ language: body.language, code: body.code, seconds: body.seconds })];
     }
     const match = /^\/exec\/run\/([a-f0-9]{24})\/(events|stdin|eof|kill)$/.exec(path);
     if (match) {
@@ -376,10 +376,10 @@ export function createRunner({
       }),
     close: () =>
       new Promise((resolve) => {
-        sessions.shutdown();
+        const programs = sessions.shutdown();
         work?.shutdown();
         tools?.shutdown();
-        server.close(() => resolve());
+        server.close(() => programs.then(resolve));
         server.closeAllConnections?.();
       }),
   };

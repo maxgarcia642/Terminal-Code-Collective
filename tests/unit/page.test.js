@@ -1,0 +1,171 @@
+// The page's own small decisions: where a language runs, what the input box
+// does with a line, which upload is kept, how long EXECUTE waits for the local
+// runner, and what the turtle window says to someone who cannot see it.
+
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { ROOT } from "./_env.js";
+import { IN_BROWSER, runMode } from "../../src/runMode.js";
+import { idleInputAction, latestOnly, queuedLineLabel, settledWithin } from "../../src/inputBox.js";
+import { createTurtleWindow } from "../../src/turtle-canvas.js";
+import siteLanguages from "../../src/data/languages.json";
+
+const runnerWith = (...ids) => ({ find: (language) => (ids.includes(language) ? { id: language } : null) });
+
+describe("where a language runs", () => {
+  it("is this page for what the page runs itself, whatever else there is", () => {
+    for (const language of Object.keys(IN_BROWSER)) {
+      expect(runMode(language, { runner: runnerWith(language), batchConfigured: true }), language).toBe(IN_BROWSER[language]);
+    }
+  });
+
+  it("is the local runner before a hosted engine, and nowhere without either", () => {
+    expect(runMode("java", { runner: runnerWith("java"), batchConfigured: true })).toBe("runner");
+    expect(runMode("java", { runner: runnerWith("rust"), batchConfigured: true })).toBe("batch");
+    expect(runMode("java", { runner: runnerWith("rust") })).toBe("unavailable");
+    expect(runMode("java")).toBe("unavailable");
+  });
+
+  it("never sends SQL to a hosted engine, which does not have it: the page says it needs the runner", () => {
+    expect(siteLanguages.batch.map((entry) => entry.language)).not.toContain("sql");
+    expect(runMode("sql", { batchConfigured: true })).toBe("unavailable");
+    expect(runMode("sql", { runner: runnerWith("sql"), batchConfigured: true })).toBe("runner");
+  });
+
+  it("still sends the hosted engine every other language it shares with the runner, C++ by either name", () => {
+    for (const { language } of siteLanguages.runner) {
+      if (language === "sql" || Object.hasOwn(IN_BROWSER, language)) continue;
+      expect(runMode(language, { batchConfigured: true }), language).toBe("batch");
+    }
+  });
+});
+
+describe("Enter in the input box while nothing runs", () => {
+  it("queues every line for a hosted engine, blank ones too", () => {
+    expect(idleInputAction("Ada", "batch")).toBe("queue");
+    expect(idleInputAction("", "batch")).toBe("queue");
+    expect(queuedLineLabel("Ada")).toBe("Ada");
+    expect(queuedLineLabel("")).toBe("(a blank line)");
+  });
+
+  it("explains a line typed too early for a program that reads while it runs, and passes over a blank one", () => {
+    for (const mode of ["live-python", "live-script", "live-wasm", "runner", "unavailable"]) {
+      expect(idleInputAction("Ada", mode), mode).toBe("explain");
+      expect(idleInputAction("", mode), mode).toBe("ignore");
+    }
+  });
+});
+
+describe("two uploads that finish reading out of order", () => {
+  it("keeps the one chosen last", () => {
+    const next = latestOnly();
+    const slow = next();
+    expect(slow()).toBe(true);
+    const quick = next();
+    expect(quick()).toBe(true);
+    expect(slow()).toBe(false);
+  });
+});
+
+describe("waiting for the local runner", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("gives what the runner answered, and leaves no timer behind", async () => {
+    vi.useFakeTimers();
+    expect(await settledWithin(Promise.resolve("connected"), 5000)).toBe("connected");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("goes on without it when it fails or takes too long", async () => {
+    expect(await settledWithin(Promise.reject(new Error("no runner")), 5000, false)).toBe(false);
+    vi.useFakeTimers();
+    const waited = settledWithin(new Promise(() => {}), 5000, "gave up");
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await waited).toBe("gave up");
+  });
+});
+
+/** Just enough of a page for the turtle window: elements that remember, and a canvas that draws nothing. */
+function openTurtleWindow() {
+  const frames = [];
+  vi.stubGlobal("window", { devicePixelRatio: 1 });
+  vi.stubGlobal("requestAnimationFrame", (draw) => frames.push(draw));
+  const element = () => {
+    const made = {
+      textContent: "",
+      attributes: {},
+      classes: new Set(),
+      listeners: {},
+      style: {},
+      blurred: 0,
+      setAttribute: (name, value) => (made.attributes[name] = value),
+      addEventListener: (type, listener) => (made.listeners[type] = listener),
+      blur: () => (made.blurred += 1),
+    };
+    made.classList = { add: (name) => made.classes.add(name), remove: (name) => made.classes.delete(name) };
+    return made;
+  };
+  const [root, canvas, title, closeButton, description] = [element(), element(), element(), element(), element()];
+  canvas.getContext = () => new Proxy({}, { get: () => () => {}, set: () => true });
+  const onClose = vi.fn();
+  const turtle = createTurtleWindow({ root, canvas, title, closeButton, description, onClose });
+  const draw = () => {
+    for (const frame of frames.splice(0)) frame();
+  };
+  return { turtle, draw, root, title, closeButton, description, onClose };
+}
+
+const writes = (turtleId, text) => ({ op: "text", t: turtleId, x: 0, y: 0, text, color: "black", align: "center", family: "Arial", size: 12, style: "normal" });
+
+describe("the turtle window, for someone who cannot see it", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the words in the drawing as text: written, replaced, and gone with the turtle that wrote them", () => {
+    const { turtle, draw, title, description } = openTurtleWindow();
+    turtle.handle({ op: "open", title: "Digital Clock", width: 400, height: 400 });
+    turtle.handle(writes(1, "10:41:07 PM"));
+    turtle.handle({ op: "line", t: 1, x1: 0, y1: 0, x2: 5, y2: 5, color: "red", width: 1 });
+    turtle.handle(writes(2, " Monday "));
+    turtle.handle(writes(2, "   "));
+    draw();
+    expect(title.textContent).toBe("Digital Clock");
+    expect(description.textContent).toBe("10:41:07 PM, Monday");
+
+    turtle.handle({ op: "clear", t: 1 });
+    turtle.handle(writes(1, "10:41:08 PM"));
+    draw();
+    expect(description.textContent).toBe("Monday, 10:41:08 PM");
+
+    turtle.reset();
+    expect(description.textContent).toBe("");
+  });
+
+  it("takes the keyboard off its CLOSE button when it closes, by that button or by the program", () => {
+    const { turtle, closeButton, root, onClose } = openTurtleWindow();
+    turtle.handle({ op: "open", title: "Clock", width: 400, height: 400 });
+    expect(root.attributes["aria-hidden"]).toBe("false");
+    closeButton.listeners.click();
+    expect(closeButton.blurred).toBe(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    turtle.handle({ op: "open", title: "Clock", width: 400, height: 400 });
+    turtle.handle({ op: "close" });
+    expect(closeButton.blurred).toBe(2);
+    expect(root.attributes["aria-hidden"]).toBe("true");
+  });
+
+  it("is named and described in the page, and Tab cannot reach it once it is closed", () => {
+    const html = readFileSync(`${ROOT}index.html`, "utf8");
+    const canvas = /<canvas id="turtle-canvas"[^>]*>/.exec(html)[0];
+    expect(canvas).toContain('role="img"');
+    for (const [attribute, id] of [["aria-labelledby", "turtle-title"], ["aria-describedby", "turtle-text"]]) {
+      expect(canvas).toContain(`${attribute}="${id}"`);
+      expect(html).toContain(`id="${id}"`);
+    }
+    const css = readFileSync(`${ROOT}src/style.css`, "utf8");
+    const rule = (selector) => css.slice(css.indexOf(`\n${selector} {`)).split("}")[0];
+    expect(rule(".turtle-window")).toMatch(/\bvisibility: hidden;/);
+    expect(rule(".turtle-window.active")).toMatch(/\bvisibility: visible;/);
+  });
+});

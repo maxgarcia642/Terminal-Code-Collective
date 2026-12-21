@@ -32,7 +32,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -103,6 +103,16 @@ function segments(rel, allowEmpty) {
   return parts;
 }
 
+/** Whether anything has this name, a link that leads nowhere included. */
+function isThere(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Where a workspace-relative path really is, or a refusal. */
 function locate(workspace, rel, { allowEmpty = false } = {}) {
   const parts = segments(rel, allowEmpty);
@@ -120,6 +130,9 @@ function locate(workspace, rel, { allowEmpty = false } = {}) {
     if (rest === null) throw new WorkspaceError(403, "That path leads out of the workspace.");
     if (closed(rest.split(sep).filter(Boolean))) throw new WorkspaceError(403, "That part of the workspace is closed.");
   } else {
+    // A link to a place that does not exist yet cannot be followed, but writing
+    // to it would make the file there, wherever that is.
+    if (isThere(absolute)) throw new WorkspaceError(403, "That path is a link that leads nowhere.");
     let parent = dirname(absolute);
     while (!existsSync(parent)) parent = dirname(parent);
     if (inside(workspace.root, realpathSync.native(parent)) === null) throw new WorkspaceError(403, "That path leads out of the workspace.");
@@ -244,7 +257,7 @@ export class Workspaces {
       workspaces.map((workspace) => [
         workspace.name,
         // history: what each file held before every edit of this launch, oldest first (null: it did not exist).
-        { ...workspace, history: new Map(), running: null, runs: new Map(), isGit: this.#isGit(workspace.root) },
+        { ...workspace, history: new Map(), lastChange: Promise.resolve(), running: null, runs: new Map(), isGit: this.#isGit(workspace.root) },
       ]),
     );
   }
@@ -353,8 +366,23 @@ export class Workspaces {
     return { matches, truncated };
   }
 
+  /**
+   * Changes to a workspace happen one at a time, in the order they came in. Two
+   * edits of one file at the same moment would otherwise both start from the
+   * text before either, and the second to be written would undo the first.
+   */
+  #inTurn(workspace, change) {
+    const done = workspace.lastChange.then(change);
+    workspace.lastChange = done.catch(() => {}); // a refused change does not hold up the next one
+    return done;
+  }
+
   async edit(name, body) {
     const workspace = this.#workspace(name);
+    return this.#inTurn(workspace, () => this.#edit(workspace, body));
+  }
+
+  async #edit(workspace, body) {
     const found = locate(workspace, body.path);
     const remember = (before) => {
       if (!workspace.history.has(found.path)) workspace.history.set(found.path, []);
@@ -364,7 +392,14 @@ export class Workspaces {
       if (found.exists) throw new WorkspaceError(409, "That file exists already.");
       if (!existsSync(dirname(found.absolute))) throw new WorkspaceError(404, "The folder for that file does not exist.");
       if (Buffer.byteLength(body.create) > WORKSPACE_LIMITS.fileBytes) throw new WorkspaceError(413, "That file is larger than workspace mode handles.");
-      await writeFile(found.absolute, body.create, "utf8");
+      try {
+        // "wx": fails when the file is there. Another program may have made it
+        // since it was looked for.
+        await writeFile(found.absolute, body.create, { encoding: "utf8", flag: "wx" });
+      } catch (error) {
+        if (error.code === "EEXIST") throw new WorkspaceError(409, "That file exists already.");
+        throw error;
+      }
       remember(null);
       return { path: found.path, changed: true, linesBefore: 0, linesAfter: linesOf(body.create).length };
     }
@@ -395,6 +430,10 @@ export class Workspaces {
   /** Undoes the last edit of one file, or every edit of this launch. Touches nothing else. */
   async revert(name, path) {
     const workspace = this.#workspace(name);
+    return this.#inTurn(workspace, () => this.#revert(workspace, path));
+  }
+
+  async #revert(workspace, path) {
     const putBack = async (rel, before) => {
       const found = locate(workspace, rel);
       if (before === null) {

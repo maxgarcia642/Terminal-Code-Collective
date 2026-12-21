@@ -346,8 +346,7 @@ describe("calling a tool", () => {
     const answer = await call("other", "slow", {});
     expect(answer.status).toBe(504);
     expect(answer.body.error).toMatch(/did not answer within 1 seconds/);
-    await pause(200);
-    expect(linesOf(otherLog).some((line) => line.startsWith("cancelled "))).toBe(true);
+    await expect.poll(() => linesOf(otherLog).some((line) => line.startsWith("cancelled ")), { timeout: 5000 }).toBe(true);
   });
 
   it("runs one tool at a time on a server", async () => {
@@ -426,5 +425,14 @@ describe("argumentProblem", () => {
     expect(argumentProblem(schema, { mode: "a", n: "1" })).toMatch(/should be integer or null/);
     expect(argumentProblem(schema, { mode: "a", other: true })).toBeNull();
     expect(argumentProblem(undefined, { anything: 1 })).toBeNull();
+  });
+
+  it("compares what an enum lists by value, objects and arrays too", () => {
+    const listed = { type: "object", properties: { range: { enum: [[0, 10], { from: 5, to: null }, "all"] } } };
+    expect(argumentProblem(listed, { range: [0, 10] })).toBeNull();
+    expect(argumentProblem(listed, { range: { to: null, from: 5 } })).toBeNull();
+    expect(argumentProblem(listed, { range: "all" })).toBeNull();
+    expect(argumentProblem(listed, { range: [0, 11] })).toMatch(/must be one of \[0,10\], \{"from":5,"to":null\}, "all"/);
+    expect(argumentProblem(listed, { range: { from: 5 } })).toMatch(/must be one of/);
   });
 });

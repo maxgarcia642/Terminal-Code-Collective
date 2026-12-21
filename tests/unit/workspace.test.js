@@ -6,7 +6,9 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRunner } from "../../runner/server.mjs";
@@ -303,6 +305,59 @@ describe("one exact edit", () => {
     await post("/work/copy/revert", {});
   });
 
+  it("makes a file once when two requests for it arrive together, and tells the other it exists", async () => {
+    for (let i = 0; i < 10; i += 1) {
+      const path = `src/pair-${i}.ts`;
+      const [first, second] = await Promise.all(["first", "second"].map((text) => post("/work/copy/edit", { path, create: `${text}\n` })));
+      expect([first.status, second.status].sort(), path).toEqual([200, 409]);
+      expect(read(path), path).toBe(first.status === 200 ? "first\n" : "second\n");
+    }
+    await post("/work/copy/revert", {});
+  });
+
+  it("keeps both of two edits of one file that arrive together", async () => {
+    const before = read("src/a.ts");
+    for (let i = 0; i < 10; i += 1) {
+      const answers = await Promise.all([
+        post("/work/copy/edit", { path: "src/a.ts", find: "const a = 1;", replace: "const a = 10;" }),
+        post("/work/copy/edit", { path: "src/a.ts", find: "const b = 2;", replace: "const b = 20;" }),
+      ]);
+      expect(answers.map(({ status }) => status)).toEqual([200, 200]);
+      expect(read("src/a.ts")).toBe("const a = 10;\nconst b = 20;\nconst again = a;\n");
+      await post("/work/copy/revert", {});
+      expect(read("src/a.ts")).toBe(before);
+    }
+  });
+
+  it("does not create a file through a link that leads out of the workspace, even to nothing yet", async () => {
+    const link = join(root, "src", "later.ts");
+    symlinkSync(join(outside, "later.ts"), link, WINDOWS ? "junction" : "file"); // a junction needs no special rights
+    try {
+      expect((await post("/work/copy/edit", { path: "src/later.ts", create: "out\n" })).status).toBe(403);
+      expect(existsSync(join(outside, "later.ts"))).toBe(false);
+    } finally {
+      unlinkSync(link);
+    }
+  });
+
+  it("leaves a file alone that another program makes just before it would be written", async () => {
+    const { writeFile } = fsPromises;
+    fsPromises.writeFile = (path, ...rest) => {
+      writeFileSync(path, "made by another program\n");
+      return writeFile(path, ...rest);
+    };
+    syncBuiltinESMExports();
+    try {
+      expect((await post("/work/copy/edit", { path: "src/meanwhile.ts", create: "mine\n" })).status).toBe(409);
+    } finally {
+      fsPromises.writeFile = writeFile;
+      syncBuiltinESMExports();
+    }
+    await post("/work/copy/revert", {}); // it is not this runner's to take back either
+    expect(read("src/meanwhile.ts")).toBe("made by another program\n");
+    unlinkSync(join(root, "src", "meanwhile.ts"));
+  });
+
   it.each([
     [".env", 403],
     ["node_modules/pkg/index.js", 403],
@@ -381,8 +436,7 @@ describe("checks", () => {
     expect((await post("/work/copy/check", { check: "unknown" })).status).toBe(404);
   });
 
-  it("runs a .cmd shim on Windows with the checked words and nothing else", async () => {
-    if (!WINDOWS) return;
+  it.runIf(WINDOWS)("runs a .cmd shim on Windows with the checked words and nothing else", async () => {
     const started = await post("/work/copy/check", { check: "shim", path: "pass.mjs" });
     expect(started.status).toBe(200);
     const status = await finished(started.body.id);

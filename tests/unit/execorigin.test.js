@@ -8,6 +8,7 @@ import http from "node:http";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRunner } from "../../runner/server.mjs";
+import { Sessions, formatDuration } from "../../runner/sessions.mjs";
 import { LANGUAGES } from "../../runner/languages.mjs";
 
 const KEYSTONE = "http://localhost:4173";
@@ -126,6 +127,44 @@ describe("who may run programs from another page", () => {
     expect(r.status).toBe(422);
     expect(r.headers["access-control-allow-origin"]).toBe(KEYSTONE);
     expect(r.body.error).toMatch(/cobol/);
+  });
+
+  it("stops a run after the seconds it asked for, though nobody asks for it again", async () => {
+    // Keystone promises the person a time limit. The page that would keep it can be closed meanwhile.
+    const started = await post("/exec/run", { language: "js", code: "setInterval(() => {}, 1000);\n", seconds: 1 });
+    expect([started.status, started.body.seconds]).toEqual([200, 1]);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    // Asked for its end only: the answer waits for it if stopping took a moment.
+    const r = await raw({ path: `/exec/run/${started.body.id}/events?from=0`, headers: fromKeystone() });
+    expect(r.body.events.at(-1)).toMatchObject({ type: "exit", code: 130, text: "stopped after 1 second" });
+  });
+
+  it("lets a run shorten the runner's own limit, never stretch it", async () => {
+    const sessions = new Sessions(toolchains, { wallMs: 1000 });
+    try {
+      const run = await sessions.start({ language: "js", code: "setInterval(() => {}, 1000);\n", seconds: 600 });
+      expect(run.seconds).toBe(1);
+      expect((await sessions.read(run.id)).events.at(-1)).toMatchObject({ type: "exit", code: 130, text: "stopped after 1 second" });
+    } finally {
+      await sessions.shutdown();
+    }
+    // A run that names no limit has the runner's.
+    const plain = await post("/exec/run", { language: "js", code: "1;\n" });
+    expect(plain.body.seconds).toBe(3600);
+  });
+
+  it("refuses a time limit that is not a whole number of seconds, instead of running without one", async () => {
+    // null is what JSON makes of a number that went wrong.
+    for (const seconds of [0, -5, 1.5, "60", null, 86_401]) {
+      const r = await post("/exec/run", { language: "js", code: "1;\n", seconds });
+      expect([r.status, r.body.error], String(seconds)).toEqual([422, "A run's time limit is a whole number of seconds, from 1 to 86400."]);
+    }
+  });
+
+  it("says a time limit in the words a person would use", () => {
+    expect([1000, 1500, 59_000, 60_000, 90_000, 900_000, 3_600_000].map(formatDuration)).toEqual([
+      "1 second", "1.5 seconds", "59 seconds", "1 minute", "90 seconds", "15 minutes", "60 minutes",
+    ]);
   });
 
   it("gives an origin named with --allow-origin nothing on /exec", async () => {

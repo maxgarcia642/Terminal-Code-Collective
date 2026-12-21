@@ -14,6 +14,8 @@ import { LiveSession } from "./live/session.js";
 import { connectRunner } from "./live/runner.js";
 import { runBatch, batchConfigured, fetchRuntimes } from "./batch.js";
 import { analyze, formatReport } from "./analysis/analyze.js";
+import { runMode } from "./runMode.js";
+import { idleInputAction, latestOnly, queuedLineLabel, settledWithin } from "./inputBox.js";
 import {
   BUILT_IN,
   DEPLOYMENT_FILE,
@@ -46,14 +48,18 @@ const TABS = {
   custom: { label: "your code", filename: null, language: null, run: "detect" },
 };
 
-/** Languages this page runs by itself, with no runner and no server. */
-const IN_BROWSER = { python: "live-python", javascript: "live-script", brainfuck: "live-script" };
+// The runner answers within milliseconds: it is on this computer. A click on
+// EXECUTE waits no longer than this for an answer that does not come.
+const RUNNER_WAIT_MS = 5000;
 
 let editors = {};
 let terminal;
 let session;
 let turtle;
 let runner = null; // the local runner, when this page was served by it
+let runnerReady = null; // settles once it is known whether there is one
+let runnerKnown = false;
+let starting = false; // an EXECUTE is waiting for that
 let batchQueue = [];
 let batchRunning = false;
 
@@ -162,12 +168,7 @@ function updateInputPlaceholder() {
 }
 
 /** Where a language runs right now: in the page, on the runner, on a hosted engine, or nowhere. */
-function runModeFor(language) {
-  if (IN_BROWSER[language]) return IN_BROWSER[language];
-  if (runner?.find(language)) return "runner";
-  if (batchConfigured) return "batch";
-  return "unavailable";
-}
+const runModeFor = (language) => runMode(language, { runner, batchConfigured });
 
 function currentSource() {
   const tab = activeTab();
@@ -199,7 +200,16 @@ async function executeCode() {
     session.interrupt();
     return;
   }
-  if (batchRunning) return;
+  if (batchRunning || starting) return;
+  if (!runnerKnown && !currentSource().run.startsWith("live-")) {
+    // A click in the moment before the runner has answered waits for it. It
+    // used to be told that Java needs the runner that was about to connect, or
+    // had its program sent to the hosted engine instead.
+    starting = true;
+    setStatus("Looking for the local runner…");
+    await settledWithin(runnerReady, RUNNER_WAIT_MS);
+    starting = false;
+  }
 
   const src = currentSource();
   showHexagonMonitor();
@@ -261,7 +271,7 @@ async function runOnBackend(src) {
   banner(`HOSTED ENGINE · ${src.label} — this path takes its input up front`);
 
   const stdin = batchQueue.length ? batchQueue.join("\n") + "\n" : "";
-  terminal.write(DIM(`stdin: ${batchQueue.length} line(s)${batchQueue.length ? " — " + batchQueue.join(" | ") : ""}\r\n\r\n`));
+  terminal.write(DIM(`stdin: ${batchQueue.length} line(s)${batchQueue.length ? " — " + batchQueue.map(queuedLineLabel).join(" | ") : ""}\r\n\r\n`));
   batchQueue = [];
   batchRunning = true;
   $("execute-btn").disabled = true;
@@ -296,16 +306,17 @@ function handleInputBox() {
     terminal.submitLine(value);
     return;
   }
-  if (value === "") return;
-  showHexagonMonitor();
   // Only a hosted engine needs its input before the program starts. Everything
   // else is typed while the program runs, so there is nothing to queue.
-  if (currentSource().run !== "batch") {
+  const action = idleInputAction(value, currentSource().run);
+  if (action === "ignore") return;
+  showHexagonMonitor();
+  if (action === "explain") {
     terminal.write(DIM("(nothing is running — press EXECUTE, then type when the program asks)\r\n"));
     return;
   }
   batchQueue.push(value);
-  terminal.write(DIM(`[queued for the hosted engine] ${value}\r\n`));
+  terminal.write(DIM(`[queued for the hosted engine] ${queuedLineLabel(value)}\r\n`));
   updateInputPlaceholder();
 }
 
@@ -391,15 +402,28 @@ function showDetected(detected, withMethod) {
   langDisplay.innerHTML = `<span class="lang-badge ${cls}">${displayName}</span> <span class="confidence">(${detected.confidence}%${how} · ${mode})</span>`;
 }
 
+const nextUpload = latestOnly();
+
 function handleFileUpload(event) {
   const file = event.target.files[0];
   if (!file) return;
-  $("current-filename").textContent = file.name;
+  // Without this the browser does not report the same file chosen again, so a
+  // program edited on disk could not be loaded a second time.
+  event.target.value = "";
+  // Two files chosen quickly can finish reading out of order; the later choice
+  // is the one to keep. The name changes together with the text, because the
+  // name decides which language the text is run as.
+  const isLatest = nextUpload();
   const reader = new FileReader();
   reader.onload = (e) => {
+    if (!isLatest()) return;
     const content = e.target.result;
+    $("current-filename").textContent = file.name;
     editors.custom.dispatch({ changes: { from: 0, to: editors.custom.state.doc.length, insert: content } });
     showDetected(detectLanguage(content, file.name), true);
+  };
+  reader.onerror = () => {
+    if (isLatest()) setStatus(`Could not read ${file.name}`);
   };
   reader.readAsText(file);
 }
@@ -701,7 +725,13 @@ function initializeApp() {
     canvas: $("turtle-canvas"),
     title: $("turtle-title"),
     closeButton: $("turtle-close"),
-    onClose: () => session.closeTurtleWindow(),
+    description: $("turtle-text"),
+    onClose: () => {
+      session.closeTurtleWindow();
+      // The program usually asks for something next, and the button that had
+      // the keyboard is gone.
+      if (session.running) terminal.focus();
+    },
   });
   session = new LiveSession({ terminal, turtle, onStatus: setStatus });
 
@@ -807,8 +837,9 @@ function initializeApp() {
 
   // The local runner answers only when it served this page. Until it does (and
   // on the hosted site, where it never will) the page offers what runs here.
-  const runnerReady = connectRunner().then((found) => {
+  runnerReady = connectRunner().then((found) => {
     runner = found;
+    runnerKnown = true;
     if (runner) {
       const names = runner.languages.filter((l) => l.available).map((l) => l.label.split(" ")[0]);
       terminal.write(DIM(`Local runner connected: ${[...new Set(names)].join(", ")} run on this computer with live input.\r\n`));

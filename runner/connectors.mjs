@@ -33,6 +33,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { isDeepStrictEqual } from "node:util";
 import { childEnvironment, killTree } from "./sessions.mjs";
 import { DEPTH_VARIABLE, WorkspaceError, findProgram } from "./workspaces.mjs";
 
@@ -226,7 +227,8 @@ export function argumentProblem(schema, args) {
     }
     const types = Array.isArray(property.type) ? property.type : typeof property.type === "string" ? [property.type] : [];
     if (types.length > 0 && !types.some((type) => fits(type, value))) return `"${key}" should be ${types.join(" or ")}`;
-    if (Array.isArray(property.enum) && !property.enum.some((option) => option === value)) {
+    // By value, as JSON Schema compares: an enum may list objects and arrays.
+    if (Array.isArray(property.enum) && !property.enum.some((option) => option === value || isDeepStrictEqual(option, value))) {
       return `"${key}" must be one of ${property.enum.map((option) => JSON.stringify(option)).join(", ")}`;
     }
   }

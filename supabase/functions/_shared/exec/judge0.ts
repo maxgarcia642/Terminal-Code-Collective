@@ -59,7 +59,15 @@ export const JUDGE0_LANGUAGE_IDS: Record<string, number> = {
   perl: 85,
 };
 
-const b64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+// In pieces: one call with every byte as an argument overflows the stack at
+// about 120 KB, well inside the 512 KB of code the edge function takes.
+const B64_CHUNK = 0x8000;
+const b64 = (s: string) => {
+  const bytes = new TextEncoder().encode(s);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += B64_CHUNK) binary += String.fromCharCode(...bytes.subarray(i, i + B64_CHUNK));
+  return btoa(binary);
+};
 const unb64 = (s: string | null | undefined) =>
   s ? new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0))) : "";
 
@@ -83,7 +91,14 @@ export function createJudge0(opts: Judge0Options): Provider {
       throw new TransportError("judge0", `unreachable (${(err as Error).message})`);
     }
     if (!res.ok) throw new TransportError("judge0", `${path.split("?")[0]} returned HTTP ${res.status}`);
-    return res.json();
+    // A 200 that is not JSON (a proxy's page, a reply cut short) is the engine
+    // failing: as a bare SyntaxError it ended the request with a 500 and never
+    // reached the next engine or the circuit breaker.
+    try {
+      return await res.json();
+    } catch {
+      throw new TransportError("judge0", `${path.split("?")[0]} did not return JSON`);
+    }
   }
 
   return {
