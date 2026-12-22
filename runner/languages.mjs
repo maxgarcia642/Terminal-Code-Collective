@@ -32,9 +32,9 @@ const SQL_RUN = join(HERE, "sql-run.mjs");
 const WINDOWS = process.platform === "win32";
 const EXE = WINDOWS ? "program.exe" : "program";
 
-// See node-stdin.cjs: on Windows it lets a Node program end by itself while its
-// input pipe is still open, as it would in a terminal.
-const NODE_PRELOAD = WINDOWS ? ["--require", join(HERE, "node-stdin.cjs")] : [];
+// See node-stdin.cjs: it lets a Node program end by itself while its input pipe
+// is still open, as it would in a terminal.
+const NODE_PRELOAD = ["--require", join(HERE, "node-stdin.cjs")];
 
 // A Java file's package line. Only comments may stand before it, so a line in a
 // comment or further down that looks like one is not taken for it.

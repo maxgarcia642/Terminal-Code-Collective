@@ -174,17 +174,32 @@ function send(res, status, body, extra = {}) {
   res.end(raw);
 }
 
+/**
+ * The bytes of a request's body. One past the limit is refused at once, and the
+ * rest of it is still read, but not kept: left in the connection, it would stand
+ * in front of the next request there, which then waits until Node gives the
+ * connection up as idle, and is cut off without an answer.
+ */
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size <= limit) return chunks.push(chunk);
+      chunks.length = 0;
+      reject(new SessionError(413, "That request is larger than the runner accepts."));
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
 async function readJson(req, limit = MAX_BODY) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > limit) throw new SessionError(413, "That request is larger than the runner accepts.");
-    chunks.push(chunk);
-  }
-  if (!chunks.length) return {};
+  const raw = await readBody(req, limit);
+  if (!raw.length) return {};
   try {
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const body = JSON.parse(raw.toString("utf8"));
     if (body === null || typeof body !== "object" || Array.isArray(body)) throw new Error("not an object");
     return body;
   } catch {

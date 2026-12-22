@@ -78,8 +78,8 @@ interpreted byte for byte, `runner/sessions.mjs`):
   Linux leaves `M_PI` out; the setting `cStandard` takes `gnu17` as well.
 - A Java class in a package is started by its full name (`pets.Main`); javac
   puts it in that package's folder (`-d .`).
-- On Windows, Node programs are started with `--require runner/node-stdin.cjs`,
-  so a script ends when it is finished instead of waiting for Ctrl+D.
+- Node programs are started with `--require runner/node-stdin.cjs`, so a
+  script ends when it is finished instead of waiting for Ctrl+D.
 
 Each program runs in a temporary folder of its own, removed when it ends. One
 that prints past `maxOutputBytes` is stopped, and nothing more of it is kept.

@@ -7,7 +7,9 @@
 
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import http from "node:http";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createRunner } from "../../runner/server.mjs";
 import { childEnvironment } from "../../runner/sessions.mjs";
 import { LANGUAGES, detectAll } from "../../runner/languages.mjs";
@@ -238,6 +240,53 @@ describe("every language the runner lists", () => {
       180_000,
     );
   }
+
+  it.skipIf(!toolchains.has("javascript"))("JavaScript: ends by itself after the prompt of Node's own documentation, too", async () => {
+    const code = [
+      'import * as readline from "node:readline/promises";',
+      'import { stdin as input, stdout as output } from "node:process";',
+      "const rl = readline.createInterface({ input, output });",
+      'console.log("hello " + (await rl.question("name: ")));',
+      "rl.close();",
+      "",
+    ].join("\n");
+    const result = await converse("javascript", code, [{ waitFor: "name", send: "Ada\n" }], { timeoutMs: 15_000 });
+    expect(result.output).toContain("hello Ada");
+    expect(result.exit, result.output).toBe(0);
+  }, 40_000);
+
+  it.skipIf(!toolchains.has("javascript"))("JavaScript: stays for a second question after closing the interface of the first", async () => {
+    const code = [
+      'const readline = require("readline");',
+      "const ask = (question) => new Promise((done) => {",
+      "  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });",
+      "  rl.question(question, (answer) => { rl.close(); done(answer); });",
+      "});",
+      'ask("first: ").then(async (first) => console.log(first + " and " + (await ask("second: "))));',
+      "",
+    ].join("\n");
+    const result = await converse("javascript", code, [{ waitFor: "first", send: "Ada\n" }, { waitFor: "second", send: "Grace\n" }], { timeoutMs: 15_000 });
+    expect(result.unanswered, result.output).toBe(0);
+    expect(result.output).toContain("Ada and Grace");
+    expect(result.exit, result.output).toBe(0);
+  }, 40_000);
+
+  it.skipIf(!toolchains.has("javascript"))("JavaScript: a program that reads all its input at once waits for it", async () => {
+    const code = 'const fs = require("fs");\nfs.writeSync(1, "ready\\n");\nconsole.log("read " + fs.readFileSync(0, "utf8").trim().split("\\n").length + " lines");\n';
+    const result = await converse("javascript", code, [{ waitFor: "ready", send: "a\nb\n" }], { timeoutMs: 15_000, endInput: true });
+    expect(result.output).toContain("read 2 lines");
+    expect(result.exit, result.output).toBe(0);
+  }, 40_000);
+
+  it("leaves a Node program's input alone until the program asks for it", () => {
+    const preload = fileURLToPath(new URL("../../runner/node-stdin.cjs", import.meta.url));
+    const held = (code) => {
+      const r = spawnSync(process.execPath, ["--require", preload, "-e", `${code}; require("fs").writeSync(1, String(process.getActiveResourcesInfo().length))`], { encoding: "utf8", input: "", windowsHide: true });
+      return r.stdout || r.stderr;
+    };
+    expect(held("0")).toBe("0");
+    expect(held("process.stdin")).toBe("1");
+  });
 
   it("Java: runs a class that is in a package by its full name, and takes only a real package line for one", () => {
     const java = LANGUAGES.find((language) => language.id === "java");

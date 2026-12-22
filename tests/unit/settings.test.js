@@ -4,6 +4,7 @@
 
 import { describe, it, expect, afterAll } from "vitest";
 import http from "node:http";
+import { connect } from "node:net";
 import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, win32 } from "node:path";
@@ -496,6 +497,25 @@ describe("the settings reach the runner", () => {
     } finally {
       await raised.close();
       await plain.close();
+    }
+  });
+
+  it("answers the next request on a connection that brought one too large", async () => {
+    const runner = createRunner({ port: 0, toolchains: jsOnly() });
+    const port = await runner.listen();
+    const post = (body) =>
+      [`POST /exec/run/${"0".repeat(24)}/stdin HTTP/1.1`, `Host: 127.0.0.1:${port}`, `X-TCC-Token: ${runner.token}`, "Content-Type: application/json", `Content-Length: ${body.length}`, "", body].join("\r\n");
+    const socket = connect(port, "127.0.0.1");
+    try {
+      let answers = "";
+      socket.on("error", () => {});
+      socket.on("data", (chunk) => (answers += chunk));
+      socket.write(post(JSON.stringify({ data: "z".repeat(3_000_000) })) + post("{}"));
+      // Node gives a connection up after six idle seconds: an answer by then is one that did not wait.
+      await expect.poll(() => answers.match(/HTTP\/1\.1 \d+/g), { timeout: 4000 }).toEqual(["HTTP/1.1 413", "HTTP/1.1 404"]);
+    } finally {
+      socket.destroy();
+      await runner.close();
     }
   });
 
