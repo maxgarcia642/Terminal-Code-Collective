@@ -36,9 +36,15 @@ const EXE = WINDOWS ? "program.exe" : "program";
 // is still open, as it would in a terminal.
 const NODE_PRELOAD = ["--require", join(HERE, "node-stdin.cjs")];
 
+// A name in Java may hold the letters of any language: Año, Übung, Привет. (On
+// Windows java itself only finds a class whose name the system's code page can
+// spell, so Привет compiles on an English one and then does not start.)
+const JAVA_NAME = String.raw`[\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mn}\p{Mc}]*`;
 // A Java file's package line. Only comments may stand before it, so a line in a
 // comment or further down that looks like one is not taken for it.
-const JAVA_PACKAGE = /^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*package\s+([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*;/;
+const JAVA_PACKAGE = new RegExp(String.raw`^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*package\s+(${JAVA_NAME}(?:\s*\.\s*${JAVA_NAME})*)\s*;`, "u");
+const JAVA_PUBLIC_CLASS = new RegExp(String.raw`^\s*public\s+(?:final\s+|abstract\s+)*class\s+(${JAVA_NAME})`, "mu");
+const JAVA_MAIN_CLASS = new RegExp(String.raw`class\s+(${JAVA_NAME})[^{]*\{(?:(?!\bclass\s)[\s\S])*?\bstatic\s+void\s+main\s*\(`, "u");
 
 function probe(command, args) {
   try {
@@ -262,9 +268,8 @@ export const LANGUAGES = [
     // finds it there by its full name only.
     plan: (tool, code) => {
       const packageName = JAVA_PACKAGE.exec(code)?.[1].replace(/\s+/g, "");
-      const publicClass = /^\s*public\s+(?:final\s+|abstract\s+)*class\s+([A-Za-z_$][\w$]*)/m.exec(code)?.[1];
-      const mainClass =
-        /class\s+([A-Za-z_$][\w$]*)[^{]*\{(?:(?!\bclass\s)[\s\S])*?\bstatic\s+void\s+main\s*\(/.exec(code)?.[1] ?? publicClass ?? "Main";
+      const publicClass = JAVA_PUBLIC_CLASS.exec(code)?.[1];
+      const mainClass = JAVA_MAIN_CLASS.exec(code)?.[1] ?? publicClass ?? "Main";
       const file = `${publicClass ?? "Main"}.java`;
       return {
         file,

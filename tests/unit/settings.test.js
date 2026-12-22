@@ -529,13 +529,12 @@ describe("the settings reach the runner", () => {
       expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
       expect(both.find((r) => r.status === "rejected").reason.status).toBe(429);
       expect(sessions.live).toBe(1);
-      expect(sessions.starting).toBe(0);
     } finally {
       sessions.shutdown();
     }
   });
 
-  it("gives a program's slot back when its folder cannot be made", async () => {
+  it("says why when a program's folder cannot be made, and gives its slot back", async () => {
     // No temporary folder can be made under a folder that is not there.
     const names = ["TEMP", "TMP", "TMPDIR"];
     const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
@@ -543,8 +542,9 @@ describe("the settings reach the runner", () => {
     for (const name of names) process.env[name] = missing;
     const sessions = new Sessions(jsOnly(), { maxSessions: 1 });
     try {
-      await expect(sessions.start({ language: "javascript", code: "1;\n" })).rejects.toMatchObject({ code: "ENOENT" });
-      expect(sessions.starting).toBe(0);
+      const { id } = await sessions.start({ language: "javascript", code: "1;\n" });
+      expect(sessions.get(id).events).toMatchObject([{ type: "exit", code: 1, text: expect.stringContaining("could not prepare the program: ENOENT") }]);
+      expect(sessions.live).toBe(0);
     } finally {
       for (const name of names) {
         if (before[name] === undefined) delete process.env[name];

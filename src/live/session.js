@@ -142,18 +142,17 @@ export class LiveSession {
    */
   async runRemote(runner, language, code, label) {
     this.begin();
-    const remote = { runner, id: null };
+    // What is typed goes to the program in one row, which begins once there is
+    // a program (see sendToRunner).
+    let started;
+    const remote = { runner, id: null, row: new Promise((resolve) => (started = resolve)) };
     this.remote = remote;
     this.onStatus(`Live · ${label} on this computer — type when the program asks`);
     let exit = 1;
     try {
-      const started = await runner.start(language, code);
-      remote.id = started.id;
-      for (const typed of this.queue.splice(0)) {
-        if (typed === END_OF_INPUT) await runner.eof(remote.id);
-        else await runner.stdin(remote.id, typed);
-      }
-      if (remote.stopRequested) await runner.kill(remote.id);
+      remote.id = (await runner.start(language, code)).id;
+      started();
+      if (remote.stopRequested) runner.kill(remote.id).catch(() => {}); // when it fails, reading the events says so
       for await (const event of runner.events(remote.id)) {
         if (event.type === "out") this.terminal.write(event.text);
         else if (event.type === "err") this.terminal.write(RED(event.text));
@@ -168,6 +167,23 @@ export class LiveSession {
     }
     this.remote = null;
     return this.end(exit);
+  }
+
+  /**
+   * Something typed for a program on the runner, also while it still compiles.
+   * It is sent once everything typed before it has arrived: two requests at
+   * once may arrive in either order, and a Ctrl+D that overtook a line would
+   * end the input without it.
+   */
+  sendToRunner(remote, typed) {
+    remote.row = remote.row
+      .then(() => {
+        if (this.remote !== remote) return undefined; // the program has ended
+        return typed === END_OF_INPUT ? remote.runner.eof(remote.id) : remote.runner.stdin(remote.id, typed);
+      })
+      .catch((err) => {
+        if (this.remote === remote) this.terminal.write(RED(`\r\n${err.message}\r\n`));
+      });
   }
 
   // ------------------------------------------------------------- lifecycle
@@ -257,11 +273,7 @@ export class LiveSession {
   sendLine(text) {
     if (!this.running) return;
     const line = text + "\n";
-    if (this.remote) {
-      if (this.remote.id) this.remote.runner.stdin(this.remote.id, line).catch((err) => this.terminal.write(RED(`\r\n${err.message}\r\n`)));
-      else this.queue.push(line); // typed while the program was still compiling
-      return;
-    }
+    if (this.remote) return this.sendToRunner(this.remote, line);
     if (this.waiting) {
       this.waiting = false;
       writeLine(this.channel, line);
@@ -273,11 +285,7 @@ export class LiveSession {
 
   sendEOF() {
     if (!this.running) return;
-    if (this.remote) {
-      if (this.remote.id) this.remote.runner.eof(this.remote.id).catch(() => {});
-      else this.queue.push(END_OF_INPUT); // typed while the program was still compiling
-      return;
-    }
+    if (this.remote) return this.sendToRunner(this.remote, END_OF_INPUT);
     if (this.waiting) {
       this.waiting = false;
       writeEOF(this.channel);

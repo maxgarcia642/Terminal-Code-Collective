@@ -31,6 +31,20 @@ describe("SQL", () => {
       "WITH t AS (SELECT 1 AS n) SELECT n FROM t;",
       "DO $$ BEGIN RAISE NOTICE 'hi'; END $$;",
       "BEGIN;\nSELECT 1;\nCOMMIT;",
+      "/* outer /* inner */ still the outer one */\n-- and one more\nSELECT 1;",
+      "EXPLAIN SELECT * FROM people;",
+      "explain (analyze, buffers) select * from people;",
+      "EXPLAIN ANALYZE VERBOSE UPDATE people SET name = 'Ada';",
+      "TRUNCATE people;",
+      "truncate table only public.people, \"Orders\" restart identity cascade;",
+      "TRUNCATE people",
+      // How a file written by pg_dump begins.
+      "--\n-- PostgreSQL database dump\n--\n\nSET statement_timeout = 0;\nSET client_encoding = 'UTF8';",
+      "SET search_path TO public;\nSELECT 1;",
+      "GRANT SELECT, INSERT ON people TO reader;",
+      "REVOKE ALL ON TABLE people FROM reader;",
+      "COMMENT ON TABLE people IS 'who is here';",
+      "MERGE INTO people USING fresh ON people.id = fresh.id WHEN MATCHED THEN DELETE;",
       "\\prompt 'Name: ' who\nSELECT :'who' AS said;",
     ]) {
       expect(detectLanguage(script), script).toMatchObject({ key: "sql", method: "pattern" });
@@ -50,8 +64,13 @@ describe("what SQL must not take from the other languages", () => {
     expect(key("def update(table):\n    return table")).toBe("python");
     expect(key("const select = (x) => x;\nconsole.log(select(1));")).toBe("javascript");
     expect(key("function create() { return 1; }\nconsole.log(create());")).toBe("javascript");
-    // A shell menu, which is not a language the page detects: it must not become SQL.
-    expect(key("select opt in a b c; do echo $opt; done")).not.toBe("sql");
+    expect(key("explain = 3\nprint(explain)")).toBe("python");
+    expect(key("truncate = str\nprint(truncate(1))")).toBe("python");
+    // C does not nest its comments, and a comment that never ends hides what follows.
+    expect(key("/* one /* two */\n#include <stdio.h>\nint main(void) { return 0; }")).toBe("c");
+    expect(key("/* SELECT 1;")).not.toBe("sql");
+    // Shell commands, a language the page does not detect: they must not become SQL.
+    for (const line of ["select opt in a b c; do echo $opt; done", "truncate -s 0 server.log", "set -e\necho hi", "set x = 1"]) expect(key(line), line).not.toBe("sql");
   });
 
   it("still knows the languages it knew", () => {

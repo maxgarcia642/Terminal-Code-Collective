@@ -298,6 +298,9 @@ describe("every language the runner lists", () => {
     expect(mainClass(`\uFEFFpackage a;\n${main}`)).toBe("a.Main");
     expect(mainClass(`/*\npackage no;\n*/\npublic ${main}`)).toBe("Main");
     expect(mainClass(`public class Main {\n  String s = """\npackage no;\n""";\n  public static void main(String[] args) {}\n}`)).toBe("Main");
+    // Java's names may hold the letters of any language.
+    expect(mainClass(`package año.übung;\n\npublic ${main.replace("Main", "Überblick")}`)).toBe("año.übung.Überblick");
+    expect(java.plan({ command: "java", javac: "javac" }, `public ${main.replace("Main", "Año2026")}`).file).toBe("Año2026.java");
     // Many comments and no package line: answered at once, not after trying every way to divide them.
     const started = Date.now();
     expect(mainClass(`${"/* c */ ".repeat(5000)}\npublic ${main}`)).toBe("Main");
@@ -434,10 +437,9 @@ describe.skipIf(!python)("runaway output", () => {
       }
       expect(exit).toBe(130);
       expect(reason).toContain("output");
-      // One chunk may cross the cap; what the program prints until it is gone
-      // is not kept, and does not ask for the stop over and over.
-      expect(kept).toBeGreaterThan(50_000);
-      expect(kept).toBeLessThan(50_000 + 2 * 65_536);
+      // What the program prints until it is gone is not kept, and does not ask
+      // for the stop over and over.
+      expect(kept).toBe(50_000);
       expect(stops).toHaveBeenCalledTimes(1);
     } finally {
       await small.close();

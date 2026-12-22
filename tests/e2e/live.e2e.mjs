@@ -5,7 +5,8 @@
  * loads, typewriter pacing, the turtle window (by sight, by name and by
  * keyboard), the C++ binary in a worker, uploads, ANALYZE, SETTINGS (focus,
  * other tabs, a reset the browser refuses, the site's file), and the runner:
- * one that answers late, and its language list shown as text.
+ * one that answers late, a click on EXECUTE taken back while it does, and its
+ * language list shown as text.
  *
  *   npm run build && npm run preview   (in one terminal)
  *   npm run test:e2e                   (in another)
@@ -568,6 +569,24 @@ await check("SETTINGS: a value the site enforces that is not valid still locks t
   await context.close();
 });
 
+await check("Python: a turtle window that the program closes itself gives the keyboard back to the terminal", async () => {
+  const page = await fresh(browser);
+  await page.click('[data-tab="custom"]');
+  await setCustomCode(
+    page,
+    'import turtle\nscreen = turtle.Screen()\nturtle.Turtle().forward(50)\nscreen.ontimer(screen.bye, 2500)\nscreen.mainloop()\nname = input("who? ")\nprint("hello " + name)\n',
+    "bye.py",
+  );
+  await page.click("#execute-btn");
+  await page.waitForSelector("#turtle-window.active", { timeout: 60000 });
+  await page.focus("#turtle-close"); // as somebody who moves with Tab
+  const at = await waitFor(page, "who?", { timeout: 10000 });
+  await page.keyboard.type("Ada"); // without clicking anywhere first
+  await page.keyboard.press("Enter");
+  await waitFor(page, "hello Ada", { from: at, timeout: 5000 });
+  await page.close();
+});
+
 /** A context in which the page is served as the runner serves it: with a token in it. */
 async function servedByRunner() {
   const context = await browser.newContext();
@@ -604,6 +623,41 @@ await check("Runner: EXECUTE pressed before the runner has answered waits for it
   const at = await waitFor(page, "ran on the runner", { timeout: 8000 });
   await waitFor(page, "[process exited with code 0]", { from: at });
   if ((await text(page)).includes("needs the local runner")) throw new Error("the page said that Java needs the runner that was about to answer");
+  await context.close();
+});
+
+await check("Runner: a click on EXECUTE that still waits for the runner can be taken back", async () => {
+  const context = await servedByRunner();
+  let answer;
+  const answered = new Promise((resolve) => (answer = resolve));
+  await context.route("**/exec/languages", async (route) => {
+    await answered;
+    const java = { id: "java", label: "Java", extensions: ["java"], input: "Scanner", available: true, version: "21", compiled: true };
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ platform: "test", languages: [java] }) });
+  });
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("        [pageerror]", e.message));
+  await page.goto(BASE);
+  await page.waitForFunction(() => window.__tcc !== undefined);
+  const button = () => page.textContent("#execute-btn .btn-text");
+  const waits = async () => {
+    await page.click('[data-tab="java"]');
+    await page.click("#execute-btn");
+    await page.waitForFunction(() => window.__tcc.status().startsWith("Looking for the local runner"), null, { timeout: 1500 });
+  };
+  await waits();
+  if ((await button()) !== "STOP") throw new Error("nothing says that the click can be taken back");
+  await page.click("#execute-btn");
+  await page.waitForFunction(() => window.__tcc.status() === "Stopped", null, { timeout: 1500 });
+  if ((await button()) !== "EXECUTE") throw new Error("the button still says STOP");
+  // Going to another tab takes it back too: that tab's program was not asked for.
+  await waits();
+  await page.click('[data-tab="python"]');
+  await page.waitForFunction(() => window.__tcc.status() === "Stopped", null, { timeout: 1500 });
+  answer();
+  await waitFor(page, "Local runner connected", { timeout: 5000 });
+  await page.waitForTimeout(500);
+  if ((await text(page)).includes("LIVE ·")) throw new Error("a program was started after its click was taken back");
   await context.close();
 });
 

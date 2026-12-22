@@ -54,24 +54,50 @@ export function childEnvironment(source = process.env, extra = {}) {
   return { ...env, ...extra };
 }
 
-// Programs a taskkill is working on. Windows needs a moment to stop a program,
-// and asking again meanwhile would only start another taskkill beside the first.
-const beingStopped = new WeakSet();
+/** Whether there is no program to stop: none was started, or it has ended. */
+const isOver = (child) => !child || !child.pid || child.exitCode !== null || Boolean(child.signalCode);
 
-export function killTree(child) {
-  if (!child || child.exitCode !== null || !child.pid) return;
-  if (process.platform === "win32") {
-    if (beingStopped.has(child)) return;
-    beingStopped.add(child);
-    const again = () => beingStopped.delete(child); // it may have failed: the next request tries once more
-    spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).on("error", again).on("exit", again);
-  } else {
+// For each program that is being stopped on Windows: whether a taskkill is at
+// work, which needs a moment, and asking again meanwhile would only start
+// another beside it; and the timer of the look that follows it.
+const stopping = new WeakMap();
+const TASKKILLS = 5;
+const LOOK_AGAIN_MS = 1000;
+
+/**
+ * Ends a program and everything it started. A taskkill can fail without anyone
+ * hearing of it, so a second after each one it is looked whether the program is
+ * gone, and up to five are tried in a row. When it is still there after the
+ * last, `gaveUp` is told what that one said.
+ */
+export function killTree(child, gaveUp = () => {}, left = TASKKILLS) {
+  if (!child?.pid) return;
+  if (process.platform !== "win32") {
     try {
-      process.kill(-child.pid, "SIGKILL");
+      process.kill(-child.pid, "SIGKILL"); // the group, which outlives a program that left something running
     } catch {
-      child.kill("SIGKILL");
+      if (!isOver(child)) child.kill("SIGKILL");
     }
+    return;
   }
+  if (isOver(child)) return;
+  const before = stopping.get(child);
+  if (before?.busy) return;
+  clearTimeout(before?.look);
+  const now = { busy: true, look: null };
+  stopping.set(child, now);
+  const done = (how) => {
+    now.busy = false;
+    clearTimeout(now.look);
+    now.look = setTimeout(() => {
+      if (isOver(child)) return;
+      if (left > 1) killTree(child, gaveUp, left - 1);
+      else gaveUp(how);
+    }, LOOK_AGAIN_MS);
+  };
+  spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" })
+    .on("error", (err) => done(err.message))
+    .on("exit", (code) => done(`taskkill ended with code ${code}`));
 }
 
 export class SessionError extends Error {
@@ -124,13 +150,13 @@ export function checkLimits(limits) {
 }
 
 export class Sessions {
-  constructor(toolchains, limits = {}) {
+  /** `report` is told what whoever started the runner should know, a line at a time. */
+  constructor(toolchains, limits = {}, report = (text) => console.error(`  runner: ${text}`)) {
     this.toolchains = toolchains;
     this.limits = checkLimits(limits);
+    this.report = report;
     this.sessions = new Map();
-    // Programs being set up: counted against maxSessions from the check on, so
-    // two requests at once cannot both pass it before either is in the map.
-    this.starting = 0;
+    this.closing = false;
   }
 
   get live() {
@@ -144,10 +170,12 @@ export class Sessions {
   }
 
   /**
-   * Starts a program. `seconds`, when given, stops this one after that long,
-   * compiling included, whether or not whoever asked is still there to stop it.
+   * Starts a program. `seconds`, when given, stops this one that long after it
+   * was asked for, compiling included, whether or not whoever asked is still
+   * there to stop it.
    */
   async start({ language, code, seconds }) {
+    if (this.closing) throw new SessionError(503, "This runner is closing.");
     const id = normalizeLanguage(language);
     const hit = this.toolchains.get(id);
     if (!hit && this.toolchains.off?.has(id)) {
@@ -161,32 +189,24 @@ export class Sessions {
     const bytes = Buffer.from(code, "utf8");
     if (bytes.length > this.limits.maxSourceBytes) throw new SessionError(413, "That source file is larger than the runner accepts.");
     const wallMs = runLimit(seconds, this.limits.wallMs);
-    if (this.live + this.starting >= this.limits.maxSessions) {
+    if (this.live >= this.limits.maxSessions) {
       throw new SessionError(429, `${this.limits.maxSessions} programs are already running. Stop one first.`);
     }
 
     const plan = hit.language.plan(hit.tool, code);
-    // The slot is held from the check above, which nothing awaits between, to
-    // the moment the session is in the map, which nothing awaits before.
-    this.starting += 1;
-    let dir;
-    try {
-      dir = await mkdtemp(join(tmpdir(), "tcc-run-"));
-    } finally {
-      this.starting -= 1;
-    }
     const session = {
       id: randomBytes(12).toString("hex"),
       language: id,
       label: hit.language.label,
       sha256: createHash("sha256").update(bytes).digest("hex"),
       wallMs,
-      dir,
+      dir: null,
       stage: "starting",
       child: null,
       events: [],
       nextSeq: 0,
       outputBytes: 0,
+      full: false,
       exitCode: null,
       waiters: new Set(),
       pendingInput: [],
@@ -194,24 +214,35 @@ export class Sessions {
       timers: {},
       startedAt: Date.now(),
     };
-    // Resolves when the program has ended and its folder is gone.
+    // Resolves when the program has ended and its folder was removed, or could not be.
     session.cleared = new Promise((resolve) => (session.clear = resolve));
+    // In the map with its time limit running before anything is awaited: two
+    // requests at once cannot both pass the check above, and a runner that is
+    // closed now knows of this program.
     this.sessions.set(session.id, session);
+    session.timers.wall = setTimeout(() => this.stop(session, `stopped after ${formatDuration(wallMs)}`), wallMs);
 
+    session.prepared = this.prepare(session, plan, bytes);
     try {
-      // The bytes on disk are the bytes that were submitted.
-      await writeFile(join(dir, plan.file), bytes);
-      if (plan.script) await writeFile(join(dir, plan.script.name), plan.script.text);
+      await session.prepared;
     } catch (err) {
       this.finish(session, 1, `could not prepare the program: ${err.message}`);
-      return this.summary(session);
     }
-
-    session.timers.wall = setTimeout(() => this.stop(session, `stopped after ${formatDuration(wallMs)}`), wallMs);
-    const env = childEnvironment(process.env, plan.env);
-    if (plan.compile) this.compile(session, plan, env);
-    else this.run(session, plan, env);
+    // It may have been stopped meanwhile, by its time limit or by a runner that
+    // closes. Then nothing is started.
+    if (session.stage !== "exited") {
+      const env = childEnvironment(process.env, plan.env);
+      if (plan.compile) this.compile(session, plan, env);
+      else this.run(session, plan, env);
+    }
     return this.summary(session);
+  }
+
+  async prepare(session, plan, bytes) {
+    session.dir = await mkdtemp(join(tmpdir(), "tcc-run-"));
+    // The bytes on disk are the bytes that were submitted.
+    await writeFile(join(session.dir, plan.file), bytes);
+    if (plan.script) await writeFile(join(session.dir, plan.script.name), plan.script.text);
   }
 
   summary(session) {
@@ -234,12 +265,15 @@ export class Sessions {
     child.stdin.end();
     const timer = setTimeout(() => {
       log += "\n[the compiler was stopped: it ran too long]";
-      killTree(child);
+      this.halt(session);
     }, this.limits.compileMs);
     child.on("close", (code) => {
       clearTimeout(timer);
       session.child = null;
       if (session.stage === "exited") return;
+      // Stopped while it compiled. The compiler may have finished all the same,
+      // and the program that nobody wants any more must not start.
+      if (session.stopReason) return this.finish(session, 130);
       if (code !== 0) {
         this.emit(session, "err", log.trim() ? log.replace(/\r\n/g, "\n") : "the compiler failed without a message\n");
         return this.finish(session, code ?? 1, "compile failed");
@@ -261,11 +295,13 @@ export class Sessions {
       // program that printed without end started hundreds of taskkills on
       // Windows, which held up the one that was to stop it, and filled the
       // memory the cap is there to protect.
-      if (session.outputBytes > this.limits.maxOutputBytes) return;
-      session.outputBytes += chunk.length;
-      const text = decoders[type].write(chunk);
+      if (session.full || session.stage === "exited") return;
+      const kept = chunk.subarray(0, this.limits.maxOutputBytes - session.outputBytes);
+      session.outputBytes += kept.length;
+      const text = decoders[type].write(kept);
       if (text) this.emit(session, type, text);
-      if (session.outputBytes > this.limits.maxOutputBytes) {
+      if (kept.length < chunk.length) {
+        session.full = true;
         this.stop(session, `stopped: more than ${formatBytes(this.limits.maxOutputBytes)} of output`);
       }
     };
@@ -314,12 +350,22 @@ export class Sessions {
     session.timers.idle = setTimeout(() => this.stop(session, `stopped after ${formatDuration(this.limits.idleMs)} with no input`), this.limits.idleMs);
   }
 
+  /** Ends what runs for a session, compiler or program. When that fails, its terminal says so. */
+  halt(session) {
+    const { child } = session;
+    killTree(child, (why) => {
+      if (session.stage === "exited") return;
+      this.emit(session, "err", `\n[this program could not be stopped: ${why}. It is process ${child.pid}: end it in the Task Manager]\n`);
+    });
+  }
+
   stop(session, reason) {
     if (session.stage === "exited") return;
     session.stopReason ??= reason; // the first reason is the one that stopped it
-    killTree(session.child);
-    // A program that never started has no child to report its own exit.
-    if (!session.child) this.finish(session, 130, reason);
+    this.halt(session);
+    // Nothing will report an exit when no program was started, or when it has
+    // ended and only something it started still holds its output open.
+    if (isOver(session.child)) this.finish(session, 130, reason);
   }
 
   finish(session, code, note) {
@@ -331,11 +377,29 @@ export class Sessions {
     const why = session.stopReason ?? note;
     session.events.push({ seq: session.nextSeq++, type: "exit", code: session.exitCode, ...(why ? { text: why } : {}) });
     this.wake(session);
-    rm(session.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
-      .catch(() => {})
-      .then(session.clear);
+    // What the program left behind may hold these open, and its output is no longer read.
+    session.child?.stdout?.destroy();
+    session.child?.stderr?.destroy();
+    this.clean(session);
     session.timers.purge = setTimeout(() => this.sessions.delete(session.id), this.limits.lingerMs);
     session.timers.purge.unref?.();
+  }
+
+  /**
+   * Removes the folder of a program that has ended. Something may hold it for a
+   * moment (a virus scanner, or a program this one started), so it is tried for
+   * about five seconds; a folder that stays, with the source in it, is reported.
+   */
+  async clean(session) {
+    await session.prepared.catch(() => {}); // until then files are still written there
+    if (session.dir) {
+      try {
+        await rm(session.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      } catch (err) {
+        this.report(`the folder of a program that has ended could not be removed: ${session.dir} (${err.message})`);
+      }
+    }
+    session.clear();
   }
 
   /** Events from `from` on. Waits up to pollMs when there are none yet. */
@@ -382,19 +446,25 @@ export class Sessions {
   }
 
   /**
-   * Stops every program. Resolves when they have ended and their folders are
-   * gone, or after `patienceMs`: a runner that closed at once left the source
-   * of whatever was running in the temporary folder.
+   * Stops every program and starts no other. Resolves when they have ended and
+   * their folders are gone (a runner that closed at once left the source of
+   * whatever was running in the temporary folder), or after `patienceMs`, and
+   * then reports what it did not wait for.
    */
   async shutdown(patienceMs = 5000) {
-    const sessions = [...this.sessions.values()];
-    for (const session of sessions) {
+    this.closing = true;
+    const left = new Set(this.sessions.values());
+    const gone = [...left].map((session) => {
       this.stop(session, "the runner is closing");
       clearTimeout(session.timers.purge);
-    }
+      return session.cleared.then(() => left.delete(session));
+    });
     let timer;
     const patience = new Promise((resolve) => (timer = setTimeout(resolve, patienceMs)));
-    await Promise.race([Promise.all(sessions.map((session) => session.cleared)), patience]);
+    await Promise.race([Promise.all(gone), patience]);
     clearTimeout(timer);
+    for (const { label, child, dir } of left) {
+      this.report(`closed without waiting longer for a program: ${label}${isOver(child) ? "" : `, process ${child.pid}`}. Its folder may still be there: ${dir}`);
+    }
   }
 }

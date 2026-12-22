@@ -9,9 +9,13 @@
  * A canvas is only pixels to a screen reader, so the words the program writes
  * into its drawing (the clock's time, a score) are also kept as text in
  * `description`, which the canvas points at.
+ *
+ * `returnFocus` is called when the window closes and the keyboard has to go
+ * somewhere else: CLOSE was pressed, or had the focus when the program closed
+ * the window itself.
  */
 
-export function createTurtleWindow({ root, canvas, title, closeButton, description, onClose }) {
+export function createTurtleWindow({ root, canvas, title, closeButton, description, onClose, returnFocus }) {
   const ctx = canvas.getContext("2d");
   const items = new Map(); // turtle id -> drawing commands
   let width = 400;
@@ -102,15 +106,17 @@ export function createTurtleWindow({ root, canvas, title, closeButton, descripti
     root.setAttribute("aria-hidden", "false");
   }
 
-  function hide() {
+  function hide(pressed = false) {
     open = false;
+    const hadFocus = pressed || closeButton.ownerDocument?.activeElement === closeButton;
     closeButton.blur(); // the keyboard must not stay on a button that is gone
     root.classList.remove("active");
     root.setAttribute("aria-hidden", "true");
+    if (hadFocus) returnFocus?.();
   }
 
   closeButton.addEventListener("click", () => {
-    hide();
+    hide(true);
     onClose?.();
   });
 
@@ -156,6 +162,6 @@ export function createTurtleWindow({ root, canvas, title, closeButton, descripti
           scheduleDraw();
       }
     },
-    hide,
+    hide: () => hide(),
   };
 }

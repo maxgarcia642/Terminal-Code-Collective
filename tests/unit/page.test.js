@@ -92,6 +92,7 @@ function openTurtleWindow() {
   const frames = [];
   vi.stubGlobal("window", { devicePixelRatio: 1 });
   vi.stubGlobal("requestAnimationFrame", (draw) => frames.push(draw));
+  const page = { activeElement: null };
   const element = () => {
     const made = {
       textContent: "",
@@ -100,9 +101,14 @@ function openTurtleWindow() {
       listeners: {},
       style: {},
       blurred: 0,
+      ownerDocument: page,
       setAttribute: (name, value) => (made.attributes[name] = value),
       addEventListener: (type, listener) => (made.listeners[type] = listener),
-      blur: () => (made.blurred += 1),
+      focus: () => (page.activeElement = made),
+      blur: () => {
+        made.blurred += 1;
+        if (page.activeElement === made) page.activeElement = null;
+      },
     };
     made.classList = { add: (name) => made.classes.add(name), remove: (name) => made.classes.delete(name) };
     return made;
@@ -110,11 +116,12 @@ function openTurtleWindow() {
   const [root, canvas, title, closeButton, description] = [element(), element(), element(), element(), element()];
   canvas.getContext = () => new Proxy({}, { get: () => () => {}, set: () => true });
   const onClose = vi.fn();
-  const turtle = createTurtleWindow({ root, canvas, title, closeButton, description, onClose });
+  const returnFocus = vi.fn();
+  const turtle = createTurtleWindow({ root, canvas, title, closeButton, description, onClose, returnFocus });
   const draw = () => {
     for (const frame of frames.splice(0)) frame();
   };
-  return { turtle, draw, root, title, closeButton, description, onClose };
+  return { turtle, draw, root, title, closeButton, description, onClose, returnFocus };
 }
 
 const writes = (turtleId, text) => ({ op: "text", t: turtleId, x: 0, y: 0, text, color: "black", align: "center", family: "Arial", size: 12, style: "normal" });
@@ -153,6 +160,25 @@ describe("the turtle window, for someone who cannot see it", () => {
     turtle.handle({ op: "close" });
     expect(closeButton.blurred).toBe(2);
     expect(root.attributes["aria-hidden"]).toBe("true");
+  });
+
+  it("gives the keyboard back when CLOSE had it, however the window is closed, and leaves it alone when it is elsewhere", () => {
+    const { turtle, closeButton, returnFocus } = openTurtleWindow();
+    const openWindow = () => turtle.handle({ op: "open", title: "Clock", width: 400, height: 400 });
+    openWindow();
+    closeButton.listeners.click(); // by mouse, in a browser that does not focus a button that is clicked
+    expect(returnFocus).toHaveBeenCalledTimes(1);
+
+    // Somebody has gone to CLOSE with Tab, and then the window closes without them.
+    for (const [times, close] of [[2, () => turtle.handle({ op: "close" })], [3, () => turtle.hide()], [4, () => turtle.reset()]]) {
+      openWindow();
+      closeButton.focus();
+      close();
+      expect(returnFocus).toHaveBeenCalledTimes(times);
+    }
+    openWindow();
+    turtle.handle({ op: "close" }); // while they type in the input box
+    expect(returnFocus).toHaveBeenCalledTimes(4);
   });
 
   it("is named and described in the page, and Tab cannot reach it once it is closed", () => {

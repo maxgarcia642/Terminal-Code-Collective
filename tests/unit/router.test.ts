@@ -162,18 +162,39 @@ describe("Piston client", () => {
   // A proxy's error page, or a reply cut short, arrives with status 200 too.
   const page = () => new Response("<html>Bad gateway</html>", { status: 200, headers: { "Content-Type": "text/html" } });
 
+  /** An engine that lists its runtimes as it should and answers every run with `body`. */
+  const answering = (body: unknown) =>
+    createPiston({ baseUrl: "http://p", fetch: (async (url: string) => (url.endsWith("/runtimes") ? Response.json(runtimes) : typeof body === "function" ? body() : Response.json(body))) as typeof fetch });
+
   it("treats a 200 that is not a run as a transport failure, not as a program that failed silently", async () => {
-    for (const answer of [() => Response.json({}), () => Response.json({ message: "queued" }), () => Response.json({ run: null }), page]) {
-      const f = (async (url: string) => (url.endsWith("/runtimes") ? Response.json(runtimes) : answer())) as typeof fetch;
-      await expect(createPiston({ baseUrl: "http://p", fetch: f }).run(req())).rejects.toBeInstanceOf(TransportError);
-    }
+    const ran = { stdout: "1\n", stderr: "", code: 0 };
+    const noRuns = [
+      page, {}, [], "ok", { message: "queued" },
+      { run: null }, { run: [] }, { run: {} }, { run: { code: 0 } }, { run: { ...ran, code: "0" } }, { run: { ...ran, stdout: 1 } },
+      { run: ran, compile: {} }, { run: ran, compile: [] },
+    ];
+    for (const body of noRuns) await expect(answering(body).run(req()), JSON.stringify(body)).rejects.toBeInstanceOf(TransportError);
+  });
+
+  it("takes a program that a signal ended for a result, with no exit code to report", async () => {
+    const run = { stdout: "so far", stderr: "", output: "so far", code: null, signal: "SIGKILL" };
+    expect(await answering({ run, compile: null }).run(req())).toMatchObject({ ok: false, stdout: "so far", exitCode: null });
   });
 
   it("treats a 200 that is not the list of runtimes as a transport failure", async () => {
-    for (const answer of [page, () => Response.json({ message: "starting" })]) {
+    for (const answer of [page, () => Response.json({ message: "starting" }), () => Response.json([null, "python", { language: "python" }])]) {
       const piston = createPiston({ baseUrl: "http://p", fetch: (async () => answer()) as typeof fetch });
       await expect(piston.runtimes()).rejects.toBeInstanceOf(TransportError);
     }
+  });
+
+  it("passes over an entry of that list that is no runtime, and keeps the others", async () => {
+    const list = [null, { language: 3, version: "1" }, { language: "python", version: "3.12.0", aliases: ["py", null] }, { language: "rust", version: "1.68.2" }];
+    const piston = createPiston({ baseUrl: "http://p", fetch: (async () => Response.json(list)) as typeof fetch });
+    expect(await piston.runtimes()).toEqual([
+      { language: "python", version: "3.12.0", aliases: ["py"] },
+      { language: "rust", version: "1.68.2", aliases: [] },
+    ]);
   });
 
   it("sends the engine key the reverse proxy checks", async () => {
@@ -229,6 +250,27 @@ describe("Judge0 client", () => {
       await judge0.run(req({ code }));
       expect(Buffer.from(submitted.source_code, "base64").toString() === code, `${code.length} characters`).toBe(true);
     }
+  });
+
+  it("treats JSON that is not Judge0's answer as a transport failure too, at once", async () => {
+    let polls = 0;
+    const answering = (submitted: unknown, verdict: unknown = null) =>
+      createJudge0({
+        baseUrl: "http://j",
+        sleep: async () => {},
+        fetch: (async (url: string) => {
+          if (url.includes("/submissions?")) return Response.json(submitted);
+          if (url.includes("/submissions/") && ++polls > 20) throw new Error("asked without end");
+          return Response.json(verdict);
+        }) as typeof fetch,
+      });
+    for (const submitted of [null, {}, [], { token: null }]) await expect(answering(submitted).run(req()), JSON.stringify(submitted)).rejects.toThrow("returned no token");
+    expect(polls).toBe(0);
+    for (const verdict of [null, {}, { status: null }]) await expect(answering({ token: "t" }, verdict).run(req()), JSON.stringify(verdict)).rejects.toThrow("returned no status");
+    expect(polls).toBe(3);
+    await expect(answering({ token: "t" }, { status: { id: 3 }, stdout: "not base64!" }).run(req())).rejects.toBeInstanceOf(TransportError);
+    await expect(answering(null, { message: "starting" }).runtimes()).rejects.toBeInstanceOf(TransportError);
+    expect(await answering(null, [null, { id: 71, name: "Python (3.11)" }]).runtimes()).toEqual([{ language: "python", version: "Python (3.11)", aliases: [] }]);
   });
 
   it("treats a 200 that is not JSON as a transport failure, so the router moves on", async () => {

@@ -70,6 +70,27 @@ function page() {
   return { session, written, statuses };
 }
 
+/** A runner that notes what reaches it. Its program starts, prints `output` and ends when the test says so. */
+function standInRunner(other = {}, output = []) {
+  const sent = [];
+  let begin;
+  let end;
+  const over = new Promise((resolve) => (end = resolve));
+  const runner = {
+    start: () => new Promise((resolve) => (begin = () => resolve({ id: "s1" }))),
+    stdin: async (id, data) => void sent.push(["stdin", id, data]),
+    eof: async (id) => void sent.push(["eof", id]),
+    kill: async () => {},
+    async *events() {
+      await over;
+      for (const text of output) yield { type: "out", text };
+      yield { type: "exit", code: 0 };
+    },
+    ...other,
+  };
+  return { runner, sent, begin: () => begin(), end };
+}
+
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const posted = (worker, type) => worker.posted.filter((message) => message.type === type);
 
@@ -178,27 +199,91 @@ describe("Ctrl+D (end of input) typed before the program asks", () => {
 
   it("reaches a program on the local runner after what was typed while it compiled", async () => {
     const { session } = page();
-    const sent = [];
-    let started;
-    const runner = {
-      start: () => new Promise((resolve) => (started = resolve)),
-      stdin: async (id, data) => void sent.push(["stdin", id, data]),
-      eof: async (id) => void sent.push(["eof", id]),
-      kill: async () => {},
-      async *events() {
-        yield { type: "exit", code: 0 };
-      },
-    };
+    const { runner, sent, begin, end } = standInRunner();
     const run = session.runRemote(runner, "java", "class Main {}", "Java");
     session.sendLine("typed early");
     session.sendEOF();
+    await settle();
     expect(sent).toEqual([]);
 
-    started({ id: "s1" });
-    expect(await run).toBe(0);
+    begin();
+    await settle();
     expect(sent).toEqual([
       ["stdin", "s1", "typed early\n"],
       ["eof", "s1"],
     ]);
+    end();
+    expect(await run).toBe(0);
+  });
+});
+
+describe("what is typed for a program on the local runner", () => {
+  it("is sent in order, each line only when the one before it has arrived", async () => {
+    const { session } = page();
+    const arrive = [];
+    const { runner, sent, begin, end } = standInRunner({
+      stdin: (id, data) => {
+        sent.push(data);
+        return new Promise((resolve) => arrive.push(resolve));
+      },
+      eof: async () => void sent.push("end of input"),
+    });
+    const run = session.runRemote(runner, "java", "class Main {}", "Java");
+    session.sendLine("one"); // while it compiles
+    begin();
+    await settle();
+    session.sendLine("two"); // while "one" is on its way
+    session.sendEOF();
+    await settle();
+    expect(sent).toEqual(["one\n"]);
+    arrive.shift()();
+    await settle();
+    expect(sent).toEqual(["one\n", "two\n"]);
+    arrive.shift()();
+    await settle();
+    expect(sent).toEqual(["one\n", "two\n", "end of input"]);
+    end();
+    expect(await run).toBe(0);
+  });
+
+  it("does not cost the program's output, or what is typed after it, when the runner refuses a line", async () => {
+    const { session, written } = page();
+    const stdin = async (id, data) => {
+      if (data.startsWith("too long")) throw new Error("That line is too long.");
+      sent.push(data);
+    };
+    const { runner, sent, begin, end } = standInRunner({ stdin, eof: async () => void sent.push("end of input") }, ["the program's own words"]);
+    const run = session.runRemote(runner, "java", "class Main {}", "Java");
+    session.sendLine("too long, typed early");
+    session.sendLine("typed right behind it");
+    begin();
+    await settle();
+    expect(written.join("")).toContain("That line is too long.");
+    session.sendLine("typed once it was refused");
+    session.sendEOF();
+    await settle();
+    expect(sent).toEqual(["typed right behind it\n", "typed once it was refused\n", "end of input"]);
+    end();
+    expect(await run).toBe(0);
+    expect(written.join("")).toContain("the program's own words");
+  });
+
+  it("is not complained about when the program ended while it was on its way", async () => {
+    const { session, written } = page();
+    const refuse = [];
+    const late = () => new Promise((resolve, reject) => refuse.push(() => reject(new Error("That program has already finished."))));
+    const { runner, begin, end } = standInRunner({ stdin: late });
+    const run = session.runRemote(runner, "java", "class Main {}", "Java");
+    begin();
+    await settle();
+    session.sendLine("too late");
+    session.sendLine("and the next one");
+    await settle();
+    end();
+    expect(await run).toBe(0);
+    refuse[0]();
+    await settle();
+    expect(written.join("")).not.toContain("already finished");
+    expect(refuse).toHaveLength(1); // the next one was not even sent
   });
 });

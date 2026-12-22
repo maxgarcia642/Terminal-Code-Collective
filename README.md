@@ -64,8 +64,10 @@ npm run local      # builds the site, then serves it with the runner on http://1
 
 The runner lists what it found at start-up and the Language Info panel shows the
 same list. EXECUTE pressed before the runner has answered waits for it, five
-seconds at most (`src/main.js`). On the hosted site, where there is no runner,
-the Java tab says so and gives these two commands instead of failing.
+seconds at most; the button says STOP meanwhile, and pressing it, or going to
+another tab, takes the click back (`src/main.js`). On the hosted site, where
+there is no runner, the Java tab says so and gives these two commands instead of
+failing.
 
 What the runner adds to a program, and why (the source itself is compiled or
 interpreted byte for byte, `runner/sessions.mjs`):
@@ -77,14 +79,19 @@ interpreted byte for byte, `runner/sessions.mjs`):
   for C++. For C under an exact standard such as the built-in `c17`, GCC on
   Linux leaves `M_PI` out; the setting `cStandard` takes `gnu17` as well.
 - A Java class in a package is started by its full name (`pets.Main`); javac
-  puts it in that package's folder (`-d .`).
+  puts it in that package's folder (`-d .`). Names may have letters of any
+  language, but `java` on Windows takes them in the computer's own code page: on
+  a Western one a class `Año` runs, while `Пример` compiles and does not start.
 - Node programs are started with `--require runner/node-stdin.cjs`, so a
   script ends when it is finished instead of waiting for Ctrl+D.
 
 Each program runs in a temporary folder of its own, removed when it ends. One
-that prints past `maxOutputBytes` is stopped, and nothing more of it is kept.
-Closing the runner (Ctrl+C) first ends its programs and removes their folders
-(`runner/sessions.mjs`, `tests/unit/stop.test.js`).
+that prints past `maxOutputBytes` is stopped, and nothing past the limit is
+kept. Its time limit counts from the request, the compiler's time included.
+Closing the runner (Ctrl+C) first ends its programs and removes their folders.
+A program that cannot be ended is named in its own terminal, with the number of
+its process, and a folder that cannot be removed in the runner's window
+(`runner/sessions.mjs`, `tests/unit/stop.test.js`, `tests/unit/sessions.test.js`).
 
 **The runner is not a sandbox.** A program it starts has your user rights, as it
 would from your own terminal. What it guards is the door: it listens on
@@ -415,9 +422,9 @@ would have to keep, for keys, consent and logging, are in
 ## Tests
 
 ```bash
-npm test                 # strict type-check + 391 unit tests
+npm test                 # strict type-check + 415 unit tests
 npm run test:rails       # the 89 tests of the M0 rails alone, in about 5 seconds
-npm run test:e2e         # 22 checks in headless Chromium against a preview (needs Playwright)
+npm run test:e2e         # 24 checks in headless Chromium against a preview (needs Playwright)
 npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
 
@@ -430,19 +437,20 @@ npm run build && npm run test:matrix   # all 46 coursework programs, typed throu
 | Connectors: started only when asked, only listed tools of listed servers, arguments checked before the server sees them, text only and limited, a changed tool withheld, no secrets and one level of depth for the server, no questions answered but ping, a server that hangs, floods or dies dealt with, `.cmd` shims given plain words only | `tests/unit/connectors.test.js` (with a fake MCP server written by the test) |
 | Runs for another page: only the origin named with `--allow-exec-origin`, with headers for exactly it, still behind the token and the loopback Host; a run's output, exit code and refusals readable by it; a run's own time limit kept by the runner, only ever shorter than `runMinutes`, and refused when it is not one; `--allow-origin` alone opens no `/exec`; a malformed origin stops the start | `tests/unit/execorigin.test.js` |
 | The runner's settings: built-in values unchanged, each place beating the one below, the policy enforcing and a flag against it refused, bad values passed over and named, every limit, language, command, standard and edition reaching the runner, and a token that could change the page refused. A policy that cannot be used whole stops the runner; the machine's policy is in one fixed place where an ordinary user cannot make one (its folder's real permissions are read), and the one under `%ProgramFiles%` can only add limits; a policy that holds a name twice is refused; paths are read from the folder of the file that names them; each request is sized by what it carries; two programs started at once cannot pass `maxSessions` together; `cl` is used only when named alone, and never for a C standard it has no switch for | `tests/unit/settings.test.js` |
-| Stopping a program: one `taskkill` at a time however often it is asked, another try after one that failed; a program that prints without end stopped once, with nothing past the limit kept; the runner closed only after its programs have ended and their folders are gone | `tests/unit/stop.test.js`, `tests/unit/runner.test.js` |
+| Stopping a program: one `taskkill` at a time however often it is asked, up to five tries for one that does not end, and its process named when none helped; a program that prints without end stopped once, with nothing past the limit kept; a run ended although something its program left behind still holds its output, and on Linux and macOS that ended too; the runner closed only after its programs have ended and their folders are gone | `tests/unit/stop.test.js`, `tests/unit/runner.test.js` |
+| A run from its request on: counted and under its time limit before its folder is there, never started once it was stopped, no program after a stopped compiler, nothing new while the runner closes, a folder that cannot be made or removed said | `tests/unit/sessions.test.js` |
 | SQL without a database: typed values quoted, a script cut into statements (comments inside comments, dollar quotes with any name), the line an error is reported on, tables as psql prints them | `tests/unit/sqlrun.test.js` |
 | The page's settings: built-in values matching the old look, the site's defaults, yours, the site's enforced values, a browser that keeps nothing. A value the site enforces that is not valid still locks; a site file that fails is named; a change is made to what the browser keeps now | `tests/unit/sitesettings.test.js` |
 | The WebAssembly C++ matches a native build on both tools (g++, clang++ or MSVC), and exits cleanly on end of input | `tests/unit/wasi.test.js` |
 | The site embeds the canonical coursework exactly, not a rewrite, and the generated files name no folder of the machine that made them | `tests/unit/codedata.test.js` |
-| Router failover, circuit breaker, timeouts, request validation, CORS, rate limit (hosted engine) | `tests/unit/router.test.ts` |
-| What the page does between you and a program: lines and Ctrl+D typed early kept in order for the page's programs and the runner's, STOP while Python loads, what Enter does while nothing runs, where each language runs, two uploads that finish out of order, EXECUTE before the runner has answered, the turtle window for someone who cannot see it | `tests/unit/session.test.js`, `tests/unit/page.test.js` |
-| The language of a pasted or uploaded program, SQL among them | `tests/unit/detector.test.js` |
+| Router failover, circuit breaker, timeouts, request validation, CORS, rate limit, an engine's answer that is not one passed on to the next engine (hosted engine) | `tests/unit/router.test.ts` |
+| What the page does between you and a program: lines and Ctrl+D typed early kept in order for the page's programs and the runner's, a line the runner refuses costing neither the program's output nor what is typed after it, STOP while Python loads, what Enter does while nothing runs, where each language runs, two uploads that finish out of order, EXECUTE before the runner has answered, the turtle window for someone who cannot see it | `tests/unit/session.test.js`, `tests/unit/page.test.js` |
+| The language of a pasted or uploaded program, SQL among them, whatever comments it starts with | `tests/unit/detector.test.js` |
 | The files a deployment uses: how long a browser may keep each folder, the engines' key asked for before anything is passed on, the WebAssembly build's checksums on Linux and macOS | `tests/unit/deploy.test.js` |
 | Stdin channel encoding, end of input, interrupt semantics, interruptible sleep | `tests/unit/channel.test.js` |
 | Turtle stand-in geometry, text, timers and mainloop | `tests/unit/turtle.test.js` |
 | Ruff catches the D2 pattern; the repaired collective is clean | `tests/unit/analysis.test.js` |
-| Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, lines and Ctrl+D typed early, STOP while Python loads, the same file chosen twice, EXECUTE before the runner has answered, Brainfuck, ANALYZE without network, SETTINGS kept after a reload with a site's value locked; SETTINGS keeping Tab inside and giving focus back, its small text at 4.5:1 or better, a change in another tab kept, a failed reset reported, a site's invalid enforced value still locked and a failing site file named; the runner's language names shown as text, never as markup | `tests/e2e/live.e2e.mjs` |
+| Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, lines and Ctrl+D typed early, STOP while Python loads, the same file chosen twice, EXECUTE before the runner has answered and that click taken back, the keyboard returned after a drawing is closed, Brainfuck, ANALYZE without network, SETTINGS kept after a reload with a site's value locked; SETTINGS keeping Tab inside and giving focus back, its small text at 4.5:1 or better, a change in another tab kept, a failed reset reported, a site's invalid enforced value still locked and a failing site file named; the runner's language names shown as text, never as markup | `tests/e2e/live.e2e.mjs` |
 | The rails: the lane each mode builds and the guard on the page and every worker; the guard in real Vite builds (a planted `openai` package and an import of Assist code each fail the build; Assist's dynamic `import()` is dropped from the Classic build and kept in the full one); every signature, denylisted package and Python package planted in a build; each way of loading `src/assist/` from outside it; the commands' exit codes; the licence rules (SPDX OR, AND and WITH; blocked, unlisted, missing and unreadable licences; MPL-2.0 only where it ships unchanged); what the SBOM adds, and a WebAssembly file its record does not describe refused | `tests/unit/rails.test.js` |
 
 Measured on Windows 11 with Python 3.12, JDK 21, MSVC 2022, Rust 1.98 and
@@ -480,11 +488,12 @@ build:classic` now refuses a `VITE_ASSIST` that the environment or
 building), and the import rule also reads `public/`. The unit tests are 336 of
 336, 89 of them the rails tests, and with each fix undone the new tests fail
 (3 of 3). With the fixes of 21 December 2026 (version 3.2.1: 21 suggestions of
-the review bots that were still true, and what a second reading found beside
-them) there are 391 unit tests; on Windows one of them, which needs bash, is
-skipped and the others pass. The browser checks are 22 of 22 and the matrix 53
-of 53, none skipped. Each fix was switched off in turn: the unit tests noticed
-54 of 54 such breakages, the browser checks 7 of 7.
+the review bots that were still true, what a second reading found beside them,
+two defects that only the first run on Linux showed, and the bots' comments on
+these fixes) there are 415 unit tests; on Windows one of them, which needs bash,
+is skipped and the others pass. The browser checks are 24 of 24 and the matrix
+53 of 53, none skipped. Each fix was switched off in turn: the unit tests
+noticed 100 of 100 such breakages, the browser checks 11 of 11.
 
 ## ANALYZE
 

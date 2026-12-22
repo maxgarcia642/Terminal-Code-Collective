@@ -57,6 +57,9 @@ export class TransportError extends Error {
   }
 }
 
+/** An object of an engine's JSON answer, as opposed to a list, a text or nothing. */
+export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
 /**
  * Output ceiling applied to every engine's response.
  *

@@ -69,9 +69,9 @@ const API_LANGUAGE_NAMES = {
 
 // How a SQL script opens, once its leading comments are set aside: a statement
 // keyword and then what only SQL puts after it, so that Python's `select = 3`
-// and `with lock as (a, b):` or a shell's `select x in ...` are not taken for
-// one; or psql's \prompt, which the runner reads too.
-const SQL_LEADING_COMMENTS = /^(?:\s*--[^\n]*(?:\n|$)|\s*\/\*[\s\S]*?\*\/)*\s*/;
+// and `with lock as (a, b):`, or a shell's `select x in ...`, `set -e` and
+// `truncate -s 0 log` are not taken for one; or psql's \prompt, which the
+// runner reads too. SET is how a file written by pg_dump begins.
 const SQL_OPENINGS = [
   /^select\s+(?!\w+\s+in\s)[\w*'"(]/i,
   /^insert\s+into\s/i,
@@ -82,8 +82,36 @@ const SQL_OPENINGS = [
   /^do\s+\$\w*\$/i,
   /^(?:begin\s*;|(?:begin|start)\s+(?:transaction|work)\b)/i,
   /^values\s*\(/i,
+  /^explain\s+(?:\([^)]*\)\s*|(?:analyze|verbose|query\s+plan)\s+)*(?:select|insert|update|delete|merge|values|with|table|create|execute|declare|refresh)\b/i,
+  /^truncate\s+(?:table\s+)?(?:only\s+)?(?:"[^"]+"|[a-z_][\w$]*)(?:\.(?:"[^"]+"|[\w$]+))?\s*(?:[*,;]|$|(?:restart|continue)\s+identity\b|(?:cascade|restrict)\b)/i,
+  /^set\s+(?:(?:session|local)\s+)?[a-z_][\w.]*\s*(?:=|\bto\b)[^;\n]+;/i,
+  /^(?:grant|revoke)\s+(?:grant\s+option\s+for\s+)?(?:all|select|insert|update|delete|truncate|references|trigger|usage|create|connect|temporary|temp|execute)\b[\w\s,()]*?\son\s/i,
+  /^comment\s+on\s+(?:table|column|view|index|function|schema|type|trigger|policy|database|extension|role|constraint|materialized\s+view)\s/i,
+  /^merge\s+into\s/i,
   /^\\prompt\s/,
 ];
+
+/** What follows the comments a script opens with. One may hold another, as PostgreSQL has it. */
+function afterSqlComments(code) {
+  let at = 0;
+  for (;;) {
+    while (/\s/.test(code.charAt(at))) at += 1;
+    if (code.startsWith('--', at)) {
+      const end = code.indexOf('\n', at);
+      if (end === -1) return '';
+      at = end + 1;
+    } else if (code.startsWith('/*', at)) {
+      let depth = 0;
+      do {
+        if (at >= code.length) return ''; // never closed
+        const two = code.slice(at, at + 2);
+        if (two === '/*') depth += 1;
+        else if (two === '*/') depth -= 1;
+        at += two === '/*' || two === '*/' ? 2 : 1;
+      } while (depth > 0);
+    } else return code.slice(at);
+  }
+}
 
 function createLanguageResult(key, confidence, method) {
   return {
@@ -146,7 +174,7 @@ export function detectLanguage(code, filename = '') {
   // SQL comes before the scripting languages: `create function` holds the word
   // "function", which read as JavaScript, and a plain query read as nothing
   // and so as Python. The runner offers SQL; the page could never reach it.
-  const statement = code.replace(SQL_LEADING_COMMENTS, '');
+  const statement = afterSqlComments(code);
   if (SQL_OPENINGS.some((opening) => opening.test(statement))) {
     return createLanguageResult(LANGUAGES.SQL, 85, 'pattern');
   }

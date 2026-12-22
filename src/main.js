@@ -59,7 +59,7 @@ let turtle;
 let runner = null; // the local runner, when this page was served by it
 let runnerReady = null; // settles once it is known whether there is one
 let runnerKnown = false;
-let starting = false; // an EXECUTE is waiting for that
+let takeBack = null; // set while an EXECUTE waits for that: calling it takes the click back
 let batchQueue = [];
 let batchRunning = false;
 
@@ -200,16 +200,9 @@ async function executeCode() {
     session.interrupt();
     return;
   }
-  if (batchRunning || starting) return;
-  if (!runnerKnown && !currentSource().run.startsWith("live-")) {
-    // A click in the moment before the runner has answered waits for it. It
-    // used to be told that Java needs the runner that was about to connect, or
-    // had its program sent to the hosted engine instead.
-    starting = true;
-    setStatus("Looking for the local runner…");
-    await settledWithin(runnerReady, RUNNER_WAIT_MS);
-    starting = false;
-  }
+  if (takeBack) return takeBack();
+  if (batchRunning) return;
+  if (!runnerKnown && !currentSource().run.startsWith("live-") && !(await runnerAnswered())) return;
 
   const src = currentSource();
   showHexagonMonitor();
@@ -252,6 +245,33 @@ async function executeCode() {
     ),
   );
   setStatus("Needs the local runner");
+}
+
+/**
+ * Waits until it is known whether there is a runner. A click in the moment
+ * before the runner has answered used to be told that Java needs the runner
+ * that was about to connect, or had its program sent to the hosted engine.
+ * False when the click was taken back meanwhile: the button says STOP as long
+ * as this lasts, and going to another tab does it too, whose program would have
+ * been started in place of the one that was asked for.
+ */
+async function runnerAnswered() {
+  setStatus("Looking for the local runner…");
+  setExecuteLabel(true);
+  const takenBack = await Promise.race([
+    new Promise((resolve) => (takeBack = () => resolve(true))),
+    settledWithin(runnerReady, RUNNER_WAIT_MS).then(() => false),
+  ]);
+  takeBack = null;
+  setExecuteLabel(false);
+  if (takenBack) setStatus("Stopped");
+  return !takenBack;
+}
+
+/** Stops the program that runs, or takes back the EXECUTE that still waits for the runner. */
+function stopRunning() {
+  if (session.running) session.interrupt();
+  else takeBack?.();
 }
 
 /** A real process on this computer, through the local runner. Input is typed live. */
@@ -376,7 +396,7 @@ function createEditor(parent, code, language, readOnly = true) {
 }
 
 function switchTab(tabName) {
-  if (session.running) session.interrupt();
+  stopRunning();
   document.querySelectorAll(".tab").forEach((tab) => tab.classList.remove("active"));
   document.querySelectorAll(".code-panel").forEach((panel) => panel.classList.remove("active"));
   const selectedTab = document.querySelector(`[data-tab="${tabName}"]`);
@@ -726,12 +746,9 @@ function initializeApp() {
     title: $("turtle-title"),
     closeButton: $("turtle-close"),
     description: $("turtle-text"),
-    onClose: () => {
-      session.closeTurtleWindow();
-      // The program usually asks for something next, and the button that had
-      // the keyboard is gone.
-      if (session.running) terminal.focus();
-    },
+    onClose: () => session.closeTurtleWindow(),
+    // The program usually asks for something next.
+    returnFocus: () => terminal.focus(),
   });
   session = new LiveSession({ terminal, turtle, onStatus: setStatus });
 
@@ -805,7 +822,7 @@ function initializeApp() {
 
   $("close-terminal").addEventListener("click", () => {
     triggerShake($("close-terminal"));
-    if (session.running) session.interrupt();
+    stopRunning();
     $("triangle-terminal").classList.add("off");
     hideHexagonMonitor();
     setTimeout(() => $("terminal-off-overlay").classList.add("active"), 500);
