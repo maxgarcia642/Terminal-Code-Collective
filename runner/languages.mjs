@@ -16,8 +16,8 @@
  * does, with \prompt, and has pgTAP for tests.
  *
  * Only languages that the test suite actually exercises are listed
- * (tests/runner/languages.test.mjs runs a program with typed input in each one
- * that is installed). A toolchain that is not installed is reported as missing,
+ * (tests/unit/runner.test.js runs a program with typed input in each one that
+ * is installed). A toolchain that is not installed is reported as missing,
  * never guessed at.
  */
 
@@ -32,9 +32,19 @@ const SQL_RUN = join(HERE, "sql-run.mjs");
 const WINDOWS = process.platform === "win32";
 const EXE = WINDOWS ? "program.exe" : "program";
 
-// See node-stdin.cjs: on Windows it lets a Node program end by itself while its
-// input pipe is still open, as it would in a terminal.
-const NODE_PRELOAD = WINDOWS ? ["--require", join(HERE, "node-stdin.cjs")] : [];
+// See node-stdin.cjs: it lets a Node program end by itself while its input pipe
+// is still open, as it would in a terminal.
+const NODE_PRELOAD = ["--require", join(HERE, "node-stdin.cjs")];
+
+// A name in Java may hold the letters of any language: Año, Übung, Привет. (On
+// Windows java itself only finds a class whose name the system's code page can
+// spell, so Привет compiles on an English one and then does not start.)
+const JAVA_NAME = String.raw`[\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mn}\p{Mc}]*`;
+// A Java file's package line. Only comments may stand before it, so a line in a
+// comment or further down that looks like one is not taken for it.
+const JAVA_PACKAGE = new RegExp(String.raw`^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*package\s+(${JAVA_NAME}(?:\s*\.\s*${JAVA_NAME})*)\s*;`, "u");
+const JAVA_PUBLIC_CLASS = new RegExp(String.raw`^\s*public\s+(?:final\s+|abstract\s+)*class\s+(${JAVA_NAME})`, "mu");
+const JAVA_MAIN_CLASS = new RegExp(String.raw`class\s+(${JAVA_NAME})[^{]*\{(?:(?!\bclass\s)[\s\S])*?\bstatic\s+void\s+main\s*\(`, "u");
 
 function probe(command, args) {
   try {
@@ -101,6 +111,9 @@ function nodeMajorMinor(command) {
 export const DEFAULT_C_STANDARD = "c17";
 export const DEFAULT_CPP_STANDARD = "c++17";
 export const DEFAULT_RUST_EDITION = "2021";
+
+/** What a person installs to get C or C++. */
+const NATIVE_NEEDS = WINDOWS ? "GCC, Clang, or Visual Studio with its C++ tools" : "GCC or Clang";
 
 /** How detectNative looks for compilers. Tests hand it their own. */
 const LOOK = { firstWorking, findVcvars, given };
@@ -176,8 +189,9 @@ function nativePlan(tool, source, cxx) {
     };
   }
   // MSVC: the environment script and the compiler run from one generated .cmd.
-  // _USE_MATH_DEFINES gives M_PI, which the GNU and LLVM libraries define
-  // without being asked; it is a command-line switch, not an edit.
+  // _USE_MATH_DEFINES gives M_PI, which the GNU and LLVM libraries define for
+  // C++ without being asked, and for C under a gnu standard; it is a
+  // command-line switch, not an edit.
   const flags = cxx ? `/EHsc ${msvcCppSwitch(std)} /TP` : [msvcCSwitch(std), "/TC"].filter(Boolean).join(" ");
   return {
     script: {
@@ -197,8 +211,9 @@ function nativePlan(tool, source, cxx) {
 /**
  * The table. `detect(options, problems)` returns { version, ...tool } or null;
  * `options` is what toolchainOptions() in settings.mjs makes of the settings,
- * and a command it names is the only one tried. `plan(tool)` returns
- * { file, compile?, script?, run, env? }.
+ * and a command it names is the only one tried. `needs` is what a person has to
+ * install for it, for the page to say when it was not found. `plan(tool)`
+ * returns { file, compile?, script?, run, env? }.
  */
 export const LANGUAGES = [
   {
@@ -206,6 +221,7 @@ export const LANGUAGES = [
     label: "Python",
     extensions: ["py"],
     input: "input()",
+    needs: "Python 3",
     detect: (options = {}, problems = []) =>
       options.commands?.python
         ? given(options.commands.python, ["--version"], "pythonCommand", problems)
@@ -221,6 +237,7 @@ export const LANGUAGES = [
     label: "JavaScript (Node.js)",
     extensions: ["js", "mjs", "cjs"],
     input: "readline",
+    needs: "Node.js",
     detect: () => {
       const v = nodeMajorMinor(process.execPath);
       return v ? { command: process.execPath, version: `Node.js ${v.version}` } : null;
@@ -232,6 +249,7 @@ export const LANGUAGES = [
     label: "TypeScript (Node.js type stripping)",
     extensions: ["ts", "mts"],
     input: "readline",
+    needs: "Node.js 23.6 or newer to start the runner with",
     detect: () => {
       const v = nodeMajorMinor(process.execPath);
       // Node runs .ts files directly, erasing the types, from 23.6.
@@ -245,6 +263,7 @@ export const LANGUAGES = [
     label: "Java",
     extensions: ["java"],
     input: "Scanner(System.in)",
+    needs: "a JDK, both javac and java",
     detect: (options = {}, problems = []) => {
       const named = options.commands ?? {};
       const javac = named.javac ? given(named.javac, ["-version"], "javacCommand", problems) : firstWorking([["javac", "-version"]]);
@@ -253,15 +272,17 @@ export const LANGUAGES = [
     },
     // Compile, then run the class that declares main. The file takes the name of
     // the public class, as javac requires; with no public class it is Main.java.
+    // `-d .` puts a class with a package in that package's folder, and java
+    // finds it there by its full name only.
     plan: (tool, code) => {
-      const publicClass = /^\s*public\s+(?:final\s+|abstract\s+)*class\s+([A-Za-z_$][\w$]*)/m.exec(code)?.[1];
-      const mainClass =
-        /class\s+([A-Za-z_$][\w$]*)[^{]*\{(?:(?!\bclass\s)[\s\S])*?\bstatic\s+void\s+main\s*\(/.exec(code)?.[1] ?? publicClass ?? "Main";
+      const packageName = JAVA_PACKAGE.exec(code)?.[1].replace(/\s+/g, "");
+      const publicClass = JAVA_PUBLIC_CLASS.exec(code)?.[1];
+      const mainClass = JAVA_MAIN_CLASS.exec(code)?.[1] ?? publicClass ?? "Main";
       const file = `${publicClass ?? "Main"}.java`;
       return {
         file,
         compile: { command: tool.javac, args: ["-encoding", "UTF-8", "-d", ".", file] },
-        run: { command: tool.command, args: ["-Dfile.encoding=UTF-8", "-cp", ".", mainClass] },
+        run: { command: tool.command, args: ["-Dfile.encoding=UTF-8", "-cp", ".", packageName ? `${packageName}.${mainClass}` : mainClass] },
       };
     },
   },
@@ -270,6 +291,7 @@ export const LANGUAGES = [
     label: "C",
     extensions: ["c"],
     input: "scanf / fgets",
+    needs: NATIVE_NEEDS,
     detect: (options, problems) => detectNative(false, options, problems),
     plan: (tool) => ({ file: "main.c", ...nativePlan(tool, "main.c", false) }),
   },
@@ -278,6 +300,7 @@ export const LANGUAGES = [
     label: "C++",
     extensions: ["cpp", "cc", "cxx"],
     input: "cin",
+    needs: NATIVE_NEEDS,
     detect: (options, problems) => detectNative(true, options, problems),
     plan: (tool) => ({ file: "main.cpp", ...nativePlan(tool, "main.cpp", true) }),
   },
@@ -286,6 +309,7 @@ export const LANGUAGES = [
     label: "Rust",
     extensions: ["rs"],
     input: "stdin().read_line",
+    needs: "Rust's compiler, rustc",
     detect: (options = {}, problems = []) => {
       const tool = options.commands?.rustc ? given(options.commands.rustc, ["--version"], "rustcCommand", problems) : firstWorking([["rustc", "--version"]]);
       return tool ? { ...tool, edition: options.rustEdition || DEFAULT_RUST_EDITION } : null;
@@ -301,6 +325,7 @@ export const LANGUAGES = [
     label: "SQL (PostgreSQL in PGlite)",
     extensions: ["sql"],
     input: "\\prompt 'text' name, then :'name'",
+    needs: "this project's own packages, which npm ci installs",
     detect: () => {
       const pglite = packageVersion("@electric-sql", "pglite");
       const pgtap = packageVersion("@electric-sql", "pglite-pgtap");
@@ -362,6 +387,7 @@ export function describe(found) {
       label: language.label,
       extensions: language.extensions,
       input: language.input,
+      needs: language.needs,
       available: Boolean(hit),
       // Turned off in the settings, as opposed to not installed.
       ...(found.off?.has(language.id) ? { off: true } : {}),

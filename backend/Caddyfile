@@ -4,18 +4,23 @@
 		max_size 1MB
 	}
 
-	@nokey not header X-TCC-Key {$ENGINE_KEY}
-	respond @nokey "forbidden" 403
+	# In a route, directives run in the order they are written. Outside one,
+	# Caddy sorts them: every handle_path comes before any respond, and the key
+	# would never be asked for.
+	route {
+		@nokey not header X-TCC-Key {$ENGINE_KEY}
+		respond @nokey "forbidden" 403
 
-	handle_path /piston/* {
-		reverse_proxy piston:2000
+		handle_path /piston/* {
+			reverse_proxy piston:2000
+		}
+
+		handle_path /judge0/* {
+			reverse_proxy judge0-server:2358
+		}
+
+		respond 404
 	}
-
-	handle_path /judge0/* {
-		reverse_proxy judge0-server:2358
-	}
-
-	respond 404
 
 	header {
 		-Server

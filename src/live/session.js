@@ -7,7 +7,8 @@
  *
  * Input flows one way only: the worker asks ("stdin-request"), the page
  * answers with the next line the viewer typed. Lines typed before the program
- * asks are queued, so fast typists are not ignored.
+ * asks are queued, so fast typists are not ignored; so is Ctrl+D (end of
+ * input), which a terminal also keeps for the program's next read.
  */
 
 import {
@@ -23,6 +24,9 @@ import { DIM, RED } from "../terminal.js";
 
 const FORCE_STOP_MS = 3000;
 
+/** Ctrl+D typed before the program asked: it waits in the queue behind the lines typed before it. */
+const END_OF_INPUT = Symbol("end of input");
+
 export class LiveSession {
   constructor({ terminal, turtle, onStatus }) {
     this.terminal = terminal;
@@ -36,6 +40,7 @@ export class LiveSession {
     this.queue = [];
     this.finish = null;
     this.forceTimer = null;
+    this.cancelLoad = null; // set while a run waits for Python to load
 
     terminal.onLine((text) => this.sendLine(text));
     terminal.onEOF(() => this.sendEOF());
@@ -82,11 +87,24 @@ export class LiveSession {
       if (!this.python || !this.python.version) {
         this.onStatus("Loading Python… (first run downloads ~13 MB, then it is cached)");
       }
-      entry = await this.ensurePython();
+      // STOP while Python is still loading ends this run at once: without this
+      // the program started anyway when the download finished. The load itself
+      // carries on, so the next run finds Python ready.
+      const stopped = new Promise((resolve) => {
+        this.cancelLoad = () => {
+          this.cancelLoad = () => {}; // a second STOP in the same moment has nothing left to do
+          this.terminal.write("\r\n^C  Stopped.\r\n");
+          resolve(null);
+        };
+      });
+      entry = await Promise.race([this.ensurePython(), stopped]);
     } catch (err) {
       this.terminal.write(RED(`\r\nCould not start Python: ${err.message}\r\n`));
       return this.end(1);
+    } finally {
+      this.cancelLoad = null;
     }
+    if (!entry) return this.end(130);
     this.onStatus(`Live · Python ${entry.version} in your browser`);
     this.worker = entry.worker;
     const done = this.attach(entry.worker);
@@ -124,15 +142,17 @@ export class LiveSession {
    */
   async runRemote(runner, language, code, label) {
     this.begin();
-    const remote = { runner, id: null };
+    // What is typed goes to the program in one row, which begins once there is
+    // a program (see sendToRunner).
+    let started;
+    const remote = { runner, id: null, row: new Promise((resolve) => (started = resolve)) };
     this.remote = remote;
     this.onStatus(`Live · ${label} on this computer — type when the program asks`);
     let exit = 1;
     try {
-      const started = await runner.start(language, code);
-      remote.id = started.id;
-      for (const line of this.queue.splice(0)) await runner.stdin(remote.id, line);
-      if (remote.stopRequested) await runner.kill(remote.id);
+      remote.id = (await runner.start(language, code)).id;
+      started();
+      if (remote.stopRequested) runner.kill(remote.id).catch(() => {}); // when it fails, reading the events says so
       for await (const event of runner.events(remote.id)) {
         if (event.type === "out") this.terminal.write(event.text);
         else if (event.type === "err") this.terminal.write(RED(event.text));
@@ -147,6 +167,23 @@ export class LiveSession {
     }
     this.remote = null;
     return this.end(exit);
+  }
+
+  /**
+   * Something typed for a program on the runner, also while it still compiles.
+   * It is sent once everything typed before it has arrived: two requests at
+   * once may arrive in either order, and a Ctrl+D that overtook a line would
+   * end the input without it.
+   */
+  sendToRunner(remote, typed) {
+    remote.row = remote.row
+      .then(() => {
+        if (this.remote !== remote) return undefined; // the program has ended
+        return typed === END_OF_INPUT ? remote.runner.eof(remote.id) : remote.runner.stdin(remote.id, typed);
+      })
+      .catch((err) => {
+        if (this.remote === remote) this.terminal.write(RED(`\r\n${err.message}\r\n`));
+      });
   }
 
   // ------------------------------------------------------------- lifecycle
@@ -175,8 +212,11 @@ export class LiveSession {
             // pending forced stop must not fire.
             clearTimeout(this.forceTimer);
             this.forceTimer = null;
-            if (this.queue.length) writeLine(this.channel, this.queue.shift());
-            else {
+            if (this.queue.length) {
+              const typed = this.queue.shift();
+              if (typed === END_OF_INPUT) writeEOF(this.channel);
+              else writeLine(this.channel, typed);
+            } else {
               this.waiting = true;
               this.onStatus("Waiting for your input — type in the terminal and press Enter");
             }
@@ -233,11 +273,7 @@ export class LiveSession {
   sendLine(text) {
     if (!this.running) return;
     const line = text + "\n";
-    if (this.remote) {
-      if (this.remote.id) this.remote.runner.stdin(this.remote.id, line).catch((err) => this.terminal.write(RED(`\r\n${err.message}\r\n`)));
-      else this.queue.push(line); // typed while the program was still compiling
-      return;
-    }
+    if (this.remote) return this.sendToRunner(this.remote, line);
     if (this.waiting) {
       this.waiting = false;
       writeLine(this.channel, line);
@@ -249,13 +285,14 @@ export class LiveSession {
 
   sendEOF() {
     if (!this.running) return;
-    if (this.remote) {
-      if (this.remote.id) this.remote.runner.eof(this.remote.id).catch(() => {});
-      return;
-    }
+    if (this.remote) return this.sendToRunner(this.remote, END_OF_INPUT);
     if (this.waiting) {
       this.waiting = false;
       writeEOF(this.channel);
+    } else {
+      // The terminal has already shown ^D. Dropping it here left a program that
+      // reads to the end of its input waiting for a second one.
+      this.queue.push(END_OF_INPUT);
     }
   }
 
@@ -272,6 +309,7 @@ export class LiveSession {
       else this.remote.stopRequested = true;
       return;
     }
+    if (this.cancelLoad) return this.cancelLoad(); // Python is still loading: no program to interrupt yet
     const isPython = this.python && this.worker === this.python.worker;
     if (!isPython) {
       this.terminal.write("\r\n^C  Stopped.\r\n");

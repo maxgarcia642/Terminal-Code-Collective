@@ -7,7 +7,8 @@ Python and the C++ collective do not need any of this. They run live in the
 visitor's browser.
 
 > **Status.** These files are syntax-checked, not deployed. The edge function
-> that talks to them is covered by 27 unit tests against mocked engines, but no
+> that talks to them is covered by unit tests against mocked engines
+> (`tests/unit/router.test.ts`), but no
 > request in this repository has reached a real Piston or Judge0. Treat the
 > first deployment as the test.
 

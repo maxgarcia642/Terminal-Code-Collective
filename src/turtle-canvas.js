@@ -5,9 +5,17 @@
  * Each turtle keeps its own list of drawn items so that `t.clear()` removes
  * only that turtle's drawing, as in the standard library. Coordinates follow
  * turtle conventions: origin at the centre, y pointing up.
+ *
+ * A canvas is only pixels to a screen reader, so the words the program writes
+ * into its drawing (the clock's time, a score) are also kept as text in
+ * `description`, which the canvas points at.
+ *
+ * `returnFocus` is called when the window closes and the keyboard has to go
+ * somewhere else: CLOSE was pressed, or had the focus when the program closed
+ * the window itself.
  */
 
-export function createTurtleWindow({ root, canvas, title, closeButton, onClose }) {
+export function createTurtleWindow({ root, canvas, title, closeButton, description, onClose, returnFocus }) {
   const ctx = canvas.getContext("2d");
   const items = new Map(); // turtle id -> drawing commands
   let width = 400;
@@ -37,9 +45,18 @@ export function createTurtleWindow({ root, canvas, title, closeButton, onClose }
     ctx.fillRect(0, 0, width, height);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
+    const words = [];
     for (const list of items.values()) {
-      for (const c of list) paint(c);
+      for (const c of list) {
+        paint(c);
+        if (c.op === "text" && c.text.trim()) words.push(c.text.trim());
+      }
     }
+    describe(words.join(", "));
+  }
+
+  function describe(text) {
+    if (description && description.textContent !== text) description.textContent = text;
   }
 
   function paint(c) {
@@ -89,14 +106,17 @@ export function createTurtleWindow({ root, canvas, title, closeButton, onClose }
     root.setAttribute("aria-hidden", "false");
   }
 
-  function hide() {
+  function hide(pressed = false) {
     open = false;
+    const hadFocus = pressed || closeButton.ownerDocument?.activeElement === closeButton;
+    closeButton.blur(); // the keyboard must not stay on a button that is gone
     root.classList.remove("active");
     root.setAttribute("aria-hidden", "true");
+    if (hadFocus) returnFocus?.();
   }
 
   closeButton.addEventListener("click", () => {
-    hide();
+    hide(true);
     onClose?.();
   });
 
@@ -107,6 +127,7 @@ export function createTurtleWindow({ root, canvas, title, closeButton, onClose }
     reset() {
       items.clear();
       background = "white";
+      describe("");
       hide();
     },
     handle(cmd) {
@@ -141,6 +162,6 @@ export function createTurtleWindow({ root, canvas, title, closeButton, onClose }
           scheduleDraw();
       }
     },
-    hide,
+    hide: () => hide(),
   };
 }

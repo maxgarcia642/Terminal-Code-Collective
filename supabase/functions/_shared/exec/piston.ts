@@ -16,6 +16,7 @@ import {
   type Runtime,
   TransportError,
   finish,
+  isRecord,
 } from "./types.ts";
 
 export interface PistonOptions {
@@ -28,6 +29,17 @@ export interface PistonOptions {
   /** Piston's own default run timeout is 3 s; anything above 15 s is refused. */
   maxRunMs?: number;
 }
+
+/** What Piston says of a stage it ran: the exit code, null when a signal ended it, and what was printed. */
+interface Stage {
+  code: number | null;
+  stdout?: string;
+  stderr?: string;
+  output?: string;
+}
+
+const isStage = (value: unknown): value is Stage =>
+  isRecord(value) && (value.code === null || typeof value.code === "number") && [value.stdout, value.stderr, value.output].every((text) => text === undefined || typeof text === "string");
 
 export function createPiston(opts: PistonOptions): Provider {
   const f = opts.fetch ?? fetch;
@@ -48,8 +60,17 @@ export function createPiston(opts: PistonOptions): Provider {
       throw new TransportError("piston", `unreachable (${(err as Error).message})`);
     }
     if (!res.ok) throw new TransportError("piston", `runtimes returned HTTP ${res.status}`);
-    const raw = (await res.json()) as Array<{ language: string; version: string; aliases?: string[] }>;
-    const list = raw.map((r) => ({ language: r.language, version: r.version, aliases: r.aliases ?? [] }));
+    // A 200 that is not the list (a proxy's page, a reply cut short) is the
+    // engine failing, not a bug here: it has to move the run to the next one.
+    const raw: unknown = await res.json().catch(() => null);
+    if (!Array.isArray(raw)) throw new TransportError("piston", "runtimes did not return a list");
+    // An entry that is no runtime is passed over; the others still run.
+    const list = raw.filter(isRecord).flatMap(({ language, version, aliases }) =>
+      typeof language === "string" && typeof version === "string"
+        ? [{ language, version, aliases: Array.isArray(aliases) ? aliases.filter((alias) => typeof alias === "string") : [] }]
+        : [],
+    );
+    if (raw.length > 0 && list.length === 0) throw new TransportError("piston", "runtimes returned a list with no runtime in it");
     cache = { at: Date.now(), list };
     return list;
   }
@@ -94,6 +115,7 @@ export function createPiston(opts: PistonOptions): Provider {
       if (!res.ok || !body) {
         throw new TransportError("piston", `execute returned HTTP ${res.status}${body?.message ? `: ${body.message}` : ""}`);
       }
+      if (body.compile && !isStage(body.compile)) throw new TransportError("piston", "execute returned no compile result");
       if (body.compile && body.compile.code !== 0) {
         return finish("piston", started, {
           ok: false,
@@ -101,11 +123,15 @@ export function createPiston(opts: PistonOptions): Provider {
           compileError: body.compile.stderr || body.compile.output || "Compilation failed.",
         });
       }
+      // Every run Piston did carries `run`, with its exit code and what it
+      // printed. Without them nothing is known to have run, and an empty
+      // "Finished with errors" would hide that from the person and the breaker.
+      if (!isStage(body.run) || body.run.stdout === undefined) throw new TransportError("piston", "execute returned no run result");
       return finish("piston", started, {
-        ok: body.run?.code === 0,
-        stdout: body.run?.stdout,
-        stderr: body.run?.stderr,
-        exitCode: body.run?.code ?? null,
+        ok: body.run.code === 0,
+        stdout: body.run.stdout,
+        stderr: body.run.stderr,
+        exitCode: body.run.code ?? null,
       });
     },
   };

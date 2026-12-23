@@ -18,8 +18,13 @@ if command -v zig >/dev/null 2>&1; then ZIG=(zig); else ZIG=(python3 -m ziglang)
 
 "${ZIG[@]}" c++ -target wasm32-wasi -Os -std=c++17 -fno-exceptions -s -o "$OUT" "$SRC"
 
-src_sha=$(sha256sum "$SRC" | cut -d' ' -f1)
-out_sha=$(sha256sum "$OUT" | cut -d' ' -f1)
+# Linux and Git for Windows have sha256sum; macOS has shasum instead.
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+src_sha=$(sha256 "$SRC")
+out_sha=$(sha256 "$OUT")
 zig_ver=$("${ZIG[@]}" version)
 cat > public/wasm/BUILDINFO.json <<JSON
 {

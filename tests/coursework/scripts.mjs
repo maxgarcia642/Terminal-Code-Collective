@@ -10,6 +10,12 @@
  * does not.
  */
 
+/**
+ * "random: true" marks a program that draws random numbers. Its output is not
+ * compared word for word with native Python: two native runs can agree by
+ * chance (rock, paper, scissors does one time in three), and then the page's
+ * own run "differs". tests/unit/scripts.test.js holds the marks to the source.
+ */
 const py = (n, answers, expect, extra = {}) => ({ id: `python-${n}`, choice: String(n), answers, expect, ...extra });
 
 export const PYTHON = [
@@ -23,21 +29,21 @@ export const PYTHON = [
   py(8, [], /Numbers divisible by 7/),
   py(9, ["Hello World 123", "No"], /total/i),
   py(10, ["5"], /area/i),
-  py(11, ["Yes", "rock"], /rock|paper|scissors/i),
+  py(11, ["Yes", "rock"], /rock|paper|scissors/i, { random: true }),
   py(12, ["5"], /area/i),
   py(13, ["Test123!"], /valid/i),
   py(14, Array(12).fill(""), /dictionary|key/i),
-  py(15, [], /sum|random/i),
+  py(15, [], /sum|random/i, { random: true }),
   py(16, ["100C", "F"], /fahrenheit|temperature|212/i),
-  py(17, ["No"], /password is/i),
-  py(18, ["current", "central"], /Current Time/),
+  py(17, ["No"], /password is/i, { random: true }),
+  py(18, ["current", "central"], /Current Time/, { random: true }),
   py(19, [], /product|multiplication|result/i),
   py(20, ["48", "18"], /\b6\b/),
   py(21, ["aa6???9"], /true|false/i),
   py(22, ["17"], /prime/i),
   py(23, ["central"], /dark|time/i),
-  py(24, ["HELLO"], /HELLO|match|target/i),
-  py(25, ["Heads"], /heads|tails/i, { slow: true }),
+  py(24, ["HELLO"], /HELLO|match|target/i, { random: true }),
+  py(25, ["Heads"], /heads|tails/i, { slow: true, random: true }),
   py(26, ["1", "-5", "6"], /root/i),
 ];
 

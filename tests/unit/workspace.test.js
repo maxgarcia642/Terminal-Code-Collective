@@ -6,11 +6,14 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createRunner } from "../../runner/server.mjs";
-import { currentDepth, DEPTH_VARIABLE, findProgram, loadWorkspaces } from "../../runner/workspaces.mjs";
+import { currentDepth, DEPTH_VARIABLE, findProgram, loadWorkspaces, Workspaces } from "../../runner/workspaces.mjs";
 
 const WINDOWS = process.platform === "win32";
 const KEYSTONE = "http://localhost:4173";
@@ -303,6 +306,72 @@ describe("one exact edit", () => {
     await post("/work/copy/revert", {});
   });
 
+  it("makes a file once when two requests for it arrive together, and tells the other it exists", async () => {
+    for (let i = 0; i < 10; i += 1) {
+      const path = `src/pair-${i}.ts`;
+      const [first, second] = await Promise.all(["first", "second"].map((text) => post("/work/copy/edit", { path, create: `${text}\n` })));
+      expect([first.status, second.status].sort(), path).toEqual([200, 409]);
+      expect(read(path), path).toBe(first.status === 200 ? "first\n" : "second\n");
+    }
+    await post("/work/copy/revert", {});
+  });
+
+  it("keeps both of two edits of one file that arrive together", async () => {
+    const before = read("src/a.ts");
+    for (let i = 0; i < 10; i += 1) {
+      const answers = await Promise.all([
+        post("/work/copy/edit", { path: "src/a.ts", find: "const a = 1;", replace: "const a = 10;" }),
+        post("/work/copy/edit", { path: "src/a.ts", find: "const b = 2;", replace: "const b = 20;" }),
+      ]);
+      expect(answers.map(({ status }) => status)).toEqual([200, 200]);
+      expect(read("src/a.ts")).toBe("const a = 10;\nconst b = 20;\nconst again = a;\n");
+      await post("/work/copy/revert", {});
+      expect(read("src/a.ts")).toBe(before);
+    }
+  });
+
+  it("does not create a file through a link that leads out of the workspace, even to nothing yet", async () => {
+    const link = join(root, "src", "later.ts");
+    symlinkSync(join(outside, "later.ts"), link, WINDOWS ? "junction" : "file"); // a junction needs no special rights
+    try {
+      expect((await post("/work/copy/edit", { path: "src/later.ts", create: "out\n" })).status).toBe(403);
+      expect(existsSync(join(outside, "later.ts"))).toBe(false);
+    } finally {
+      unlinkSync(link);
+    }
+  });
+
+  it("does not create a file in a closed folder through a link to that folder", async () => {
+    for (const folder of ["node_modules", "dist"]) {
+      const link = join(root, "src", `to-${folder}`);
+      symlinkSync(join(root, folder), link, WINDOWS ? "junction" : "dir");
+      try {
+        expect((await post("/work/copy/edit", { path: `src/to-${folder}/made.js`, create: "in\n" })).status, folder).toBe(403);
+        expect(existsSync(join(root, folder, "made.js")), folder).toBe(false);
+      } finally {
+        unlinkSync(link);
+      }
+    }
+  });
+
+  it("leaves a file alone that another program makes just before it would be written", async () => {
+    const { writeFile } = fsPromises;
+    fsPromises.writeFile = (path, ...rest) => {
+      writeFileSync(path, "made by another program\n");
+      return writeFile(path, ...rest);
+    };
+    syncBuiltinESMExports();
+    try {
+      expect((await post("/work/copy/edit", { path: "src/meanwhile.ts", create: "mine\n" })).status).toBe(409);
+    } finally {
+      fsPromises.writeFile = writeFile;
+      syncBuiltinESMExports();
+    }
+    await post("/work/copy/revert", {}); // it is not this runner's to take back either
+    expect(read("src/meanwhile.ts")).toBe("made by another program\n");
+    unlinkSync(join(root, "src", "meanwhile.ts"));
+  });
+
   it.each([
     [".env", 403],
     ["node_modules/pkg/index.js", 403],
@@ -381,8 +450,7 @@ describe("checks", () => {
     expect((await post("/work/copy/check", { check: "unknown" })).status).toBe(404);
   });
 
-  it("runs a .cmd shim on Windows with the checked words and nothing else", async () => {
-    if (!WINDOWS) return;
+  it.runIf(WINDOWS)("runs a .cmd shim on Windows with the checked words and nothing else", async () => {
     const started = await post("/work/copy/check", { check: "shim", path: "pass.mjs" });
     expect(started.status).toBe(200);
     const status = await finished(started.body.id);
@@ -408,6 +476,88 @@ describe("what changed", () => {
   });
 });
 
+describe.runIf(git)("what changed, when the workspace is one folder of a larger checkout", { timeout: 30_000 }, () => {
+  const larger = join(base, "larger");
+  const put = (rel, text) => {
+    const file = join(larger, ...rel.split("/"));
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, text);
+  };
+  // Together more than the 32,767 characters that Windows takes on one command line.
+  const many = Array.from({ length: 230 }, (_, i) => `many/${String(i).padStart(3, "0")}-${"n".repeat(146)}`);
+  let work;
+
+  beforeAll(() => {
+    put("app/src/a.ts", "const b = 2;\n");
+    put("app/docs/old name.txt", "the same words before and after\n");
+    put("app/.env.classic", "KEY=before\n");
+    put("app/[.]env.classic", "before\n"); // read as a pattern, this name means the closed file above
+    put("app/keys/server.pem", "before\n");
+    put("app/dist/out.js", "before\n");
+    put("other/x.txt", "before\n");
+    for (const name of many) put(`app/${name}`, "1\n");
+    for (const args of [["init", "-q"], ["add", "-A", "-f"], ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "start"]]) {
+      spawnSync(git.file, ["-C", larger, ...args], { windowsHide: true });
+    }
+    const file = join(base, "larger.json");
+    writeFileSync(file, JSON.stringify({ workspaces: [{ name: "app", root: join(larger, "app") }] }));
+    work = new Workspaces(loadWorkspaces(file, {}));
+  }, 60_000);
+
+  it("names files from the workspace's own folder, and nothing outside it", () => {
+    put("app/src/a.ts", "const b = 5;\n");
+    put("app/src/new file.ts", "new\n");
+    put("other/x.txt", "changed outside\n");
+    put("other/new.txt", "new outside\n");
+    const found = work.diff("app");
+    expect(found.git).toBe(true);
+    expect(found.files.sort()).toEqual(["src/a.ts", "src/new file.ts"]);
+    expect(found.diff).toContain("-const b = 2;\n+const b = 5;");
+    expect(found.diff).toContain("+++ b/src/a.ts");
+    expect(found.diff).not.toMatch(/outside|other\//);
+  });
+
+  it("leaves out the closed parts, tracked or not, by name and by content", () => {
+    for (const rel of [".env.classic", ".env.local", "keys/server.pem", "keys/new.key", "dist/out.js", "node_modules/pkg/index.js"]) put(`app/${rel}`, "never-show-this\n");
+    put("app/[.]env.classic", "after\n");
+    const found = work.diff("app");
+    expect(found.git).toBe(true);
+    expect(found.files.sort()).toEqual(["[.]env.classic", "src/a.ts", "src/new file.ts"]);
+    expect(found.diff).toContain("+const b = 5;");
+    expect(found.diff).not.toMatch(/never-show-this|KEY=before|\.env|server\.pem|out\.js/);
+  });
+
+  it("does not name what lies behind a link out of the workspace", () => {
+    const link = join(larger, "app", "src", "way-out");
+    symlinkSync(outside, link, WINDOWS ? "junction" : "dir"); // git lists a junction's files as if they were here
+    try {
+      expect(work.diff("app").files.filter((name) => name.startsWith("src/way-out/"))).toEqual([]);
+    } finally {
+      unlinkSync(link);
+    }
+  });
+
+  it("gives a moved file by both its names, blanks and letters of any language as they are", () => {
+    put("app/docs/neuer Näme.txt", "the same words before and after\n");
+    unlinkSync(join(larger, "app", "docs", "old name.txt"));
+    const inDocs = (found) => found.files.filter((name) => name.startsWith("docs/")).sort();
+    const found = work.diff("app");
+    expect(inDocs(found)).toEqual(["docs/neuer Näme.txt", "docs/old name.txt"]);
+    expect(found.diff).toContain("-the same words before and after");
+    // Once it is staged, git would call it a rename, and give the two names in another shape.
+    spawnSync(git.file, ["-C", larger, "add", "-A", "app/docs"], { windowsHide: true });
+    expect(inDocs(work.diff("app"))).toEqual(["docs/neuer Näme.txt", "docs/old name.txt"]);
+  });
+
+  it("still shows what changed when the names fill more than one command line", () => {
+    for (const name of many) put(`app/${name}`, "2\n");
+    const found = work.diff("app");
+    expect(found.git).toBe(true);
+    for (const name of [many[0], many.at(-1)]) expect(found.diff, name).toContain(`+++ b/${name}`);
+    expect(found.files).toEqual(expect.arrayContaining(many));
+  }, 60_000);
+});
+
 describe("the config, and one level only", () => {
   const config = (workspaces) => {
     const file = join(base, `config-${Math.random().toString(16).slice(2)}.json`);
@@ -427,6 +577,36 @@ describe("the config, and one level only", () => {
     }
     expect(refusal?.code).toBe("DEPTH");
     expect(loadWorkspaces(configPath, { [DEPTH_VARIABLE]: "0" }).depth).toBe(0);
+  });
+
+  it("refuses a workspaces file that lies in a workspace, by its name or through a link", () => {
+    const text = JSON.stringify({ workspaces: [{ name: "a", root }] });
+    const within = join(root, "src", "workspaces.json");
+    const inward = join(base, "inward"); // from outside to the file in the workspace
+    const outward = join(root, "src", "outward"); // from the workspace to one outside
+    writeFileSync(within, text);
+    writeFileSync(join(outside, "workspaces.json"), text);
+    symlinkSync(join(root, "src"), inward, WINDOWS ? "junction" : "dir");
+    symlinkSync(outside, outward, WINDOWS ? "junction" : "dir");
+    try {
+      expect(loadWorkspaces(join(outside, "workspaces.json"), {}).workspaces).toHaveLength(1);
+      for (const path of [within, join(inward, "workspaces.json"), join(outward, "workspaces.json")]) {
+        expect(() => loadWorkspaces(path, {}), path).toThrow(/the workspaces file lies inside workspace "a", .* Move it out/);
+      }
+    } finally {
+      unlinkSync(inward);
+      unlinkSync(outward);
+      unlinkSync(within);
+      unlinkSync(join(outside, "workspaces.json"));
+    }
+  });
+
+  it("refuses a workspace that holds the runner's settings file, or the runner itself", () => {
+    const file = config([{ name: "a", root }]);
+    expect(loadWorkspaces(file, {}, { settingsFiles: [join(outside, "secret.txt")] }).workspaces).toHaveLength(1);
+    expect(() => loadWorkspaces(file, {}, { settingsFiles: [join(root, "src", "a.ts")] })).toThrow(/the settings file .*a\.ts lies inside workspace "a"/);
+    const project = fileURLToPath(new URL("../../", import.meta.url));
+    expect(() => loadWorkspaces(config([{ name: "matrix", root: project }]), {})).toThrow(/the runner itself lies inside workspace "matrix", .* a copy/);
   });
 
   it("refuses a config whose workspaces lie inside one another or share a name", () => {

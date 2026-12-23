@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/terminal-matrix-logo.jpg" alt="Terminal Matrix: browser terminal, runs old Python, Java, and C++ coursework" width="420">
+</p>
+
 # Terminal-Code-Collective
 
 A Matrix-themed browser terminal that runs Maximiliano Garcia's Python, Java
@@ -47,7 +51,11 @@ up front and nothing in the source is replaced.
 anywhere. `input()`, `prompt()` and `cin >>` block until you press Enter. Ctrl+C
 raises `KeyboardInterrupt` in Python, so the 2018 stopwatch's own handler runs.
 The story game's narration is paced one character at a time, as written. The
-turtle clock draws in a window that CLOSE dismisses, returning to the menu.
+turtle clock draws in a window that CLOSE dismisses, returning to the menu; the
+words in the drawing are also there as text, for a screen reader
+(`src/turtle-canvas.js`). Lines typed before the program asks wait for it in
+order, empty ones and Ctrl+D (end of input) too, and STOP while Python is still
+loading ends the run at once (`src/live/session.js`).
 
 **Through the local runner** means a real compiler or interpreter on your own
 machine, connected to the same terminal. A browser cannot compile Java or C, so
@@ -59,8 +67,13 @@ npm run local      # builds the site, then serves it with the runner on http://1
 ```
 
 The runner lists what it found at start-up and the Language Info panel shows the
-same list. On the hosted site, where there is no runner, the Java tab says so
-and gives these two commands instead of failing.
+same list. EXECUTE pressed before the runner has answered waits for it, five
+seconds at most; the button says STOP meanwhile, and pressing it, or going to
+another tab, takes the click back (`src/main.js`). On the hosted site, where
+there is no runner, the Java tab says so and gives these two commands instead of
+failing. With a runner that lacks a language, the page says what that language
+needs, or that the runner's settings leave it out; a language that neither the
+page nor the runner has, such as Go, is not promised one (`src/runMode.js`).
 
 What the runner adds to a program, and why (the source itself is compiled or
 interpreted byte for byte, `runner/sessions.mjs`):
@@ -68,25 +81,45 @@ interpreted byte for byte, `runner/sessions.mjs`):
 - C and C++ are linked with `runner/unbuffer.c`, one extra file that turns off
   stdio buffering. Without it a program attached to a pipe holds its prompts
   back until 4 KB have piled up.
-- MSVC is passed `/D_USE_MATH_DEFINES`, so `M_PI` exists as it does with GCC.
-- On Windows, Node programs are started with `--require runner/node-stdin.cjs`,
-  so a script ends when it is finished instead of waiting for Ctrl+D.
+- MSVC is passed `/D_USE_MATH_DEFINES`, so `M_PI` exists, as it does with GCC
+  for C++. For C under an exact standard such as the built-in `c17`, GCC on
+  Linux leaves `M_PI` out; the setting `cStandard` takes `gnu17` as well.
+- A Java class in a package is started by its full name (`pets.Main`); javac
+  puts it in that package's folder (`-d .`). Names may have letters of any
+  language, but `java` on Windows takes them in the computer's own code page: on
+  a Western one a class `Año` runs, while `Пример` compiles and does not start.
+- Node programs are started with `--require runner/node-stdin.cjs`, so a
+  script ends when it is finished instead of waiting for Ctrl+D.
+
+Each program runs in a temporary folder of its own, removed when it ends. One
+that prints past `maxOutputBytes` is stopped, and nothing past the limit is
+kept. Its time limit counts from the request, the compiler's time included.
+Closing the runner (Ctrl+C) first ends its programs and removes their folders.
+A program that cannot be ended is named in its own terminal, with the number of
+its process, and a folder that cannot be removed in the runner's window
+(`runner/sessions.mjs`, `tests/unit/stop.test.js`, `tests/unit/sessions.test.js`).
 
 **The runner is not a sandbox.** A program it starts has your user rights, as it
 would from your own terminal. What it guards is the door: it listens on
 127.0.0.1 only and refuses every request that does not come from the page it
 served, carrying the token generated for that launch (`runner/server.mjs`,
-checked by `tests/unit/runner.test.js`).
+checked by `tests/unit/runner.test.js`). A request it cannot read is answered as
+such and does not end it, and when its port is taken it says so and stops.
 
 A hosted engine (`supabase/functions/`, `backend/`) is still in the repository
 for anyone who deploys the site with their own Piston or Judge0. It cannot wait
 for typing, so it is off unless configured, and the page only mentions it then.
+
 ## Run it
 
 ```bash
 npm ci
 npm run dev        # http://localhost:5173, cross-origin isolated
 ```
+
+It takes Node.js 20.19 or newer, or 22.12 or newer; not 21. The unit tests need
+22.12, and TypeScript on the local runner needs 23.6, the first Node.js that runs
+`.ts` files as they are.
 
 `npm ci` installs exactly what `package-lock.json` pins, each package checked
 against its recorded hash, and changes nothing in the lockfile (constraint C10
@@ -110,6 +143,10 @@ Without them the browser withholds `SharedArrayBuffer`, input cannot block,
 and the page says so instead of failing quietly. For batch languages, set
 `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (see `.env.example`).
 
+Files under `/pyodide` and `/wasm` keep their names from one version of the
+site to the next, so `vercel.json` also has a browser ask whether they changed
+before it uses its own copy (`tests/unit/deploy.test.js`).
+
 ## Workspace mode
 
 Off unless you start the runner with a workspaces file. It lets one other
@@ -125,8 +162,10 @@ It prints a **pairing code**. Type it into the program you want to let in. The
 code is this launch's token: it is never written anywhere else, and a new one
 is made at every start.
 
-The workspaces file belongs **outside** every workspace, so that nothing
-working inside one can widen its own permissions:
+The workspaces file must lie **outside** every workspace, and so must the
+runner's settings file and the runner itself: workspace mode does not start
+otherwise, so that nothing working inside a workspace can widen its own
+permissions. To work on Terminal Matrix itself, name a copy of it.
 
 ```json
 {
@@ -148,10 +187,10 @@ working inside one can widen its own permissions:
 
 | It will | It will not |
 |---|---|
-| List a folder, read up to 400 lines of a text file at a time, search text files for a piece of text | Read, list, search or write `.git`, `node_modules`, `target`, `dist`, files named `.env*`, or key files (`*.pem`, `*.key`, `*.pfx`, `id_rsa*`) |
+| List a folder, read up to 400 lines of a text file at a time, search text files for a piece of text | Read, list, search, write or show in a diff `.git`, `node_modules`, `target`, `dist`, files named `.env*`, or key files (`*.pem`, `*.key`, `*.pfx`, `id_rsa*`), also when a link inside the workspace leads there |
 | Replace a piece of text that occurs **exactly once** in a file (the file's own line endings are kept), or create a new file | Guess: text that is missing or occurs twice is turned down with the count, and the file is not touched |
 | Run a check from the file above, with `{path}` replaced by a path that matches `pathMustMatch`, uses only letters, digits and `_ . / -`, and names a file that exists | Run anything that arrives in a request. A command and its arguments are single plain words; there is no shell |
-| Undo the last edit of a file, or every edit since it started; show `git diff` when the folder is a git checkout | Touch a file it did not edit, commit, push, or leave the folder: paths are checked as written and again after links are followed |
+| Undo the last edit of a file, or every edit since it started; show `git diff` when the folder is a git checkout or lies in one | Touch a file it did not edit, commit, push, or leave the folder: paths are checked as written and again after links are followed, and of a larger checkout the diff shows the workspace's part only |
 
 Who may call `/work`: the same rules as `/exec` (this loopback address, this
 launch's token, JSON), with requests of up to 1 MiB, and in addition each origin you name with
@@ -195,7 +234,7 @@ use and talks to it over its standard input and output (`runner/connectors.mjs`)
 
 | It will | It will not |
 |---|---|
-| Start a server the file lists, with the command and arguments the file gives, when Keystone first asks for its tools | Start anything named in a request, or a server whose program, folder or file arguments lie inside a workspace (the team could change it, then call it) |
+| Start a server the file lists, with the command and arguments the file gives, when Keystone first asks for its tools. The command is one word looked up on PATH, or the full path of a program | Start anything named in a request, or a server whose program, folder or file arguments lie inside a workspace (the team could change it, then call it), whether an argument is the file alone, `--name=file` or a `file:` address |
 | Offer the tools the file lists **by name** (`tools` is required) | Offer a tool the server adds later; offer a listed tool whose description or arguments changed after it was first listed (withheld until the runner restarts) |
 | Check arguments against the tool's own schema (names, types, required ones), up to 16 KB | Pass arguments that do not fit, without the server seeing them |
 | Return text, cut at 24,000 characters, and name what it left out (pictures, audio) | Answer a server's questions: no sampling, no roots, no elicitation (a ping is answered) |
@@ -224,7 +263,7 @@ node runner/server.mjs --allow-exec-origin http://localhost:4173
 ```
 
 The runner prints a **pairing code**, as in workspace mode; type it into
-Keystone (Keystone Programs, under Terminal Matrix). That origin may then call
+Keystone (Keystone Programs, "Local models in the chat"). That origin may then call
 `/exec` the way this site's own page does: `GET /exec/languages`,
 `POST /exec/run` with `{"language", "code"}`, then the run's `events`,
 `stdin`, `eof` and `kill`. It gets cross-origin headers for exactly that origin
@@ -232,6 +271,12 @@ and still needs this launch's token, the loopback Host and JSON; every other
 origin is refused as before (`tests/unit/execorigin.test.js`). `--allow-origin`
 does not open `/exec`, and `--allow-exec-origin` does not open `/work`. Both may
 be given to one runner.
+
+A run may bring a time limit of its own: `"seconds": 60` stops it a minute
+after it was asked for, compiling included. The runner keeps that limit itself,
+so it holds when the page that asked is closed meanwhile. It can only shorten
+`runMinutes`; the answer's `seconds` says which limit holds, and a value that is
+not a whole number from 1 to 86,400 is refused (422) rather than passed over.
 
 **A program run this way has your user rights**, like every program the runner
 starts. Keystone shows you each program before it runs and runs it only when
@@ -250,6 +295,10 @@ names a setting wins:
 ```
 built-in < policy "defaults" < settings file < TCC_RUNNER_* variable < flag < policy "enforced"
 ```
+
+A variable that is set to nothing counts where nothing is a value: a path is
+off, a list of origins has none, a command is looked for on PATH. For a number,
+a choice or `languages` it is as if the variable were not set.
 
 ```bash
 npm run runner -- --help             # every option, what it takes, its built-in value and variable
@@ -283,15 +332,19 @@ named with `--config` or `TCC_CONFIG`:
 **For whoever runs the computer**, a policy file sets what everyone starts
 from (`defaults`) and what nobody can change (`enforced`):
 
-- Windows: `C:\ProgramData\terminal-code-collective\policy.json`, a fixed
+- Windows: `C:\Program Files\terminal-code-collective\policy.json`, a fixed
   place: nothing in the environment moves it, since whoever starts the runner
-  sets the environment. When `%ProgramData%` names another folder, the file
+  sets the environment. When `%ProgramFiles%` names another folder, the file
   there is read too, as a weaker policy: it may add a limit, never lift one
-  the machine's policy sets. On a computer whose ProgramData folder is
-  elsewhere, put the policy under `C:\ProgramData` all the same.
+  the machine's policy sets.
 - macOS: `/Library/Application Support/terminal-code-collective/policy.json`
 - elsewhere: `/etc/terminal-code-collective/policy.json`
 - and `TCC_POLICY` may name one more, weaker than the machine's.
+
+Only an administrator can write to the first three, which is what makes a
+policy there the administrator's. `C:\ProgramData` is not used: every user of
+the computer may create a folder in it, and a policy can name the program that
+runs as Python for everybody else.
 
 A path in a policy is read from that policy file's own folder.
 
@@ -300,12 +353,12 @@ A path in a policy is read from that policy file's own folder.
 ```
 
 A policy is used whole or not at all. One that cannot be read, is not a JSON
-object, holds anything but `defaults` and `enforced`, or enforces a setting
-that does not exist or a value that is not valid stops the runner with exit
-code 2, naming the file and why, and so does a `TCC_POLICY` file that is not
-there: running without it would drop its limits. `--help` still shows. A
-policy default that is not valid is passed over and named, since a default
-limits nothing.
+object, holds anything but `defaults` and `enforced`, holds a name twice (JSON
+would keep only the last), or enforces a setting that does not exist or a value
+that is not valid stops the runner with exit code 2, naming the file and why,
+and so does a `TCC_POLICY` file that is not there: running without it would
+drop its limits. `--help` still shows. A policy default that is not valid is
+passed over and named, since a default limits nothing.
 
 A flag that asks for something the policy enforces stops the runner with exit
 code 2 and says why ("the administrator's policy sets execOrigins to (none),
@@ -372,38 +425,45 @@ make rails              # the rails tests, then all three
 | REPO-INDEX links | every link of `docs/REPO-INDEX.md` checked against the GitHub API once a quarter | `.github/workflows/verify-index.yml`, `scripts/verify-index.py` |
 
 `.github/workflows/rails.yml` runs the rails tests, the Classic build,
-`check:ai-free`, the licence check and OSV-Scanner on every pull request. The
-other unit tests, the browser checks and the coursework matrix are not in CI
-yet; they run on a machine with the toolchains (see Tests). The rules an
-Assist lane would have to keep, for keys, consent and logging, are in
+`check:ai-free`, the licence check and OSV-Scanner on every pull request, and the
+type check and every unit test on Linux with the real compilers and interpreters.
+The browser checks and the coursework matrix are not in CI yet; they run on a
+machine with a browser and the toolchains (see Tests). The rules an Assist lane
+would have to keep, for keys, consent and logging, are in
 `docs/SECURITY-ASSIST.md`.
 
 ## Tests
 
 ```bash
-npm test                 # strict type-check + 336 unit tests
+npm test                 # strict type-check + 436 unit tests
 npm run test:rails       # the 89 tests of the M0 rails alone, in about 5 seconds
-npm run test:e2e         # 18 checks in headless Chromium against a preview (needs Playwright)
+npm run test:e2e         # 24 checks in headless Chromium against a preview (needs Playwright)
 npm run build && npm run test:matrix   # all 46 coursework programs, typed through the real page
 ```
 
 | What is checked | File |
 |---|---|
-| Every one of the 46 coursework programs, answered a line at a time in the page: Python 1–27 and C++ 1–2 in the browser, Java 1–17 through the runner. Where native CPython prints the same thing twice, the page must print all of it, in order | `tests/e2e/matrix.e2e.mjs`, `tests/coursework/scripts.mjs` |
+| Every one of the 46 coursework programs, answered a line at a time in the page: Python 1–27 and C++ 1–2 in the browser, Java 1–17 through the runner. Where a program draws no random numbers and native CPython prints the same thing twice, the page must print all of it, in order | `tests/e2e/matrix.e2e.mjs`, `tests/coursework/scripts.mjs` |
 | One freshly written program per language (Python, JavaScript, Java, C, C++, Rust, TypeScript) prints a prompt, waits, and reads the typed line | `tests/e2e/matrix.e2e.mjs`, `tests/unit/runner.test.js` |
-| Who may reach the runner: token, loopback Host, same-origin, JSON only, size limits, no cross-origin headers, no path traversal, no inherited secrets | `tests/unit/runner.test.js` |
-| Workspace mode: only the named origin, nothing outside the workspace or in its closed parts (also through a link), edits exact and undoable, only listed checks with checked words, time limits, one level deep | `tests/unit/workspace.test.js` |
-| Connectors: started only when asked, only listed tools of listed servers, arguments checked before the server sees them, text only and limited, a changed tool withheld, no secrets and one level of depth for the server, no questions answered but ping, a server that hangs, floods or dies dealt with, `.cmd` shims given plain words only | `tests/unit/connectors.test.js` (with a fake MCP server written by the test) |
-| Runs for another page: only the origin named with `--allow-exec-origin`, with headers for exactly it, still behind the token and the loopback Host; a run's output, exit code and refusals readable by it; `--allow-origin` alone opens no `/exec`; a malformed origin stops the start | `tests/unit/execorigin.test.js` |
-| The runner's settings: built-in values unchanged, each place beating the one below, the policy enforcing and a flag against it refused, bad values passed over and named, every limit, language, command, standard and edition reaching the runner, and a token that could change the page refused. A policy that cannot be used whole stops the runner; the Windows machine policy is in one fixed place, and the one under `%ProgramData%` can only add limits; paths are read from the folder of the file that names them; each request is sized by what it carries; two programs started at once cannot pass `maxSessions` together; `cl` is used only when named alone, and never for a C standard it has no switch for | `tests/unit/settings.test.js` |
+| Who may reach the runner: token, loopback Host (without a port on port 80, as browsers send it), same-origin, JSON only, size limits, no cross-origin headers, no path traversal, no inherited secrets; an address that cannot be read, or a file that goes away while it is sent, costing one answer and not the runner | `tests/unit/runner.test.js` |
+| Workspace mode: only the named origin, nothing outside the workspace or in its closed parts (also through a link, or one that leads nowhere yet), edits exact and undoable, two that arrive together both kept, a file another program made meanwhile left alone, only listed checks with checked words, time limits, one level deep; of a larger checkout only the workspace's changes shown, and never a closed file's; no start while the workspaces file, the settings file or the runner itself lies in a workspace | `tests/unit/workspace.test.js` |
+| Connectors: started only when asked, only listed tools of listed servers, arguments checked before the server sees them, text only and limited, a changed tool withheld, no secrets and one level of depth for the server, no questions answered but ping, a server that hangs, floods or dies dealt with, `.cmd` shims given plain words only, no program or file of a workspace accepted however it is spelled | `tests/unit/connectors.test.js` (with a fake MCP server written by the test) |
+| Runs for another page: only the origin named with `--allow-exec-origin`, with headers for exactly it, still behind the token and the loopback Host; a run's output, exit code and refusals readable by it; a run's own time limit kept by the runner, only ever shorter than `runMinutes`, and refused when it is not one; `--allow-origin` alone opens no `/exec`; a malformed origin stops the start, and a started runner says who can reach it | `tests/unit/execorigin.test.js` |
+| The runner's settings: built-in values unchanged, each place beating the one below, the policy enforcing and a flag against it refused, bad values passed over and named, every limit, language, command, standard and edition reaching the runner, and a token that could change the page refused. A policy that cannot be used whole stops the runner; the machine's policy is in one fixed place where an ordinary user cannot make one (its folder's real permissions are read), and the one under `%ProgramFiles%` can only add limits; a policy that holds a name twice is refused; paths are read from the folder of the file that names them; each request is sized by what it carries; two programs started at once cannot pass `maxSessions` together; `cl` is used only when named alone, and never for a C standard it has no switch for; a port that is taken is said in words | `tests/unit/settings.test.js` |
+| Stopping a program: one `taskkill` at a time however often it is asked, up to five tries for one that does not end, and its process named when none helped; a program that prints without end stopped once, with nothing past the limit kept; a run ended although something its program left behind still holds its output, and on Linux and macOS that ended too; the runner closed only after its programs have ended and their folders are gone | `tests/unit/stop.test.js`, `tests/unit/runner.test.js` |
+| A run from its request on: counted and under its time limit before its folder is there, never started once it was stopped, no program after a stopped compiler, nothing new while the runner closes, a folder that cannot be made or removed said | `tests/unit/sessions.test.js` |
+| SQL without a database: typed values quoted, a script cut into statements (comments inside comments, dollar quotes with any name), the line an error is reported on, tables as psql prints them | `tests/unit/sqlrun.test.js` |
 | The page's settings: built-in values matching the old look, the site's defaults, yours, the site's enforced values, a browser that keeps nothing. A value the site enforces that is not valid still locks; a site file that fails is named; a change is made to what the browser keeps now | `tests/unit/sitesettings.test.js` |
 | The WebAssembly C++ matches a native build on both tools (g++, clang++ or MSVC), and exits cleanly on end of input | `tests/unit/wasi.test.js` |
 | The site embeds the canonical coursework exactly, not a rewrite, and the generated files name no folder of the machine that made them | `tests/unit/codedata.test.js` |
-| Router failover, circuit breaker, timeouts, request validation, CORS, rate limit (hosted engine) | `tests/unit/router.test.ts` |
+| Router failover, circuit breaker, timeouts, request validation, CORS, rate limit, an engine's answer that is not one passed on to the next engine (hosted engine) | `tests/unit/router.test.ts` |
+| What the page does between you and a program: lines and Ctrl+D typed early kept in order for the page's programs and the runner's, a line the runner refuses costing neither the program's output nor what is typed after it, STOP while Python loads, what Enter does while nothing runs, where each language runs and why one cannot, two uploads that finish out of order, EXECUTE before the runner has answered, the turtle window for someone who cannot see it | `tests/unit/session.test.js`, `tests/unit/page.test.js` |
+| The language of a pasted or uploaded program, SQL among them, whatever comments it starts with | `tests/unit/detector.test.js` |
+| The files a deployment uses: how long a browser may keep each folder, the engines' key asked for before anything is passed on, the WebAssembly build's checksums on Linux and macOS | `tests/unit/deploy.test.js` |
 | Stdin channel encoding, end of input, interrupt semantics, interruptible sleep | `tests/unit/channel.test.js` |
 | Turtle stand-in geometry, text, timers and mainloop | `tests/unit/turtle.test.js` |
 | Ruff catches the D2 pattern; the repaired collective is clean | `tests/unit/analysis.test.js` |
-| Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, Brainfuck, ANALYZE without network, SETTINGS kept after a reload with a site's value locked; SETTINGS keeping Tab inside and giving focus back, its small text at 4.5:1 or better, a change in another tab kept, a failed reset reported, a site's invalid enforced value still locked and a failing site file named; the runner's language names shown as text, never as markup | `tests/e2e/live.e2e.mjs` |
+| Live input, Ctrl+C, pacing, turtle, C++ in a worker, JavaScript `prompt` and `readline`, lines and Ctrl+D typed early, STOP while Python loads, the same file chosen twice, EXECUTE before the runner has answered and that click taken back, the keyboard returned after a drawing is closed, Brainfuck, ANALYZE without network, SETTINGS kept after a reload with a site's value locked; SETTINGS keeping Tab inside and giving focus back, its small text at 4.5:1 or better, a change in another tab kept, a failed reset reported, a site's invalid enforced value still locked and a failing site file named; the runner's language names shown as text, never as markup | `tests/e2e/live.e2e.mjs` |
 | The rails: the lane each mode builds and the guard on the page and every worker; the guard in real Vite builds (a planted `openai` package and an import of Assist code each fail the build; Assist's dynamic `import()` is dropped from the Classic build and kept in the full one); every signature, denylisted package and Python package planted in a build; each way of loading `src/assist/` from outside it; the commands' exit codes; the licence rules (SPDX OR, AND and WITH; blocked, unlisted, missing and unreadable licences; MPL-2.0 only where it ships unchanged); what the SBOM adds, and a WebAssembly file its record does not describe refused | `tests/unit/rails.test.js` |
 
 Measured on Windows 11 with Python 3.12, JDK 21, MSVC 2022, Rust 1.98 and
@@ -440,7 +500,18 @@ build:classic` now refuses a `VITE_ASSIST` that the environment or
 `.env.classic.local` sets over `.env.classic` (tried for real, it stops before
 building), and the import rule also reads `public/`. The unit tests are 336 of
 336, 89 of them the rails tests, and with each fix undone the new tests fail
-(3 of 3).
+(3 of 3). With the fixes of 21 December 2026 (version 3.2.1: 21 suggestions of
+the review bots that were still true, what a second reading found beside them,
+two defects that only the first run on Linux showed, and the bots' comments on
+these fixes) there are 415 unit tests; on Windows one of them, which needs bash,
+is skipped and the others pass. The browser checks are 24 of 24 and the matrix
+53 of 53, none skipped. Each fix was switched off in turn: the unit tests
+noticed 100 of 100 such breakages, the browser checks 11 of 11. A reading of the
+whole repository for gaps (23 December, still 3.2.1) brought 21 more tests, 436
+in all; 19 of the 21 fail on the runner and the page as they were, and with each
+fix switched off in turn the tests noticed 34 of 34 such breakages. The browser
+checks and the matrix were not run again for it; the page's new messages were
+looked at in a browser, with stand-ins for its editor and terminal.
 
 ## ANALYZE
 
@@ -477,6 +548,7 @@ src/data/           the language list the site claims
 public/wasm/        the compiled C++ collective and its BUILDINFO.json
 runner/             the local runner: languages, sessions, settings, and workspace mode (workspaces.mjs)
 src/siteSettings.js the page's settings: built-in values, the site's file, yours
+src/runMode.js      where each language runs; src/inputBox.js: what the input box does with a line
 supabase/functions/ tier 2: edge function and the shared router
 backend/            docker compose for Piston, Judge0, Caddy, Uptime Kuma
 scripts/            asset setup, code generation, sync, wasm build, language check; the M0 rails

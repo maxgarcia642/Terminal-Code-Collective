@@ -61,8 +61,26 @@ function typedLines() {
   };
 }
 
-const DOLLAR_TAG = /\$[A-Za-z_]*\$/y;
+// $$ or $tag$. A tag is a name: digits after the first character, any letter.
+const DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/y;
 const VARIABLE = /:(['"])([A-Za-z_][A-Za-z0-9_]*)\1/y;
+
+/** Where the block comment that starts at `i` ends. In PostgreSQL they nest. */
+function endOfBlockComment(sql, i) {
+  let depth = 0;
+  while (i < sql.length) {
+    const two = sql.slice(i, i + 2);
+    if (two === "/*") depth += 1;
+    else if (two === "*/") depth -= 1;
+    else {
+      i += 1;
+      continue;
+    }
+    i += 2;
+    if (depth === 0) return i;
+  }
+  return sql.length;
+}
 
 /**
  * Where the comment, string, quoted name or dollar-quoted body that starts at
@@ -75,10 +93,7 @@ function endOfQuoted(sql, i) {
     const end = sql.indexOf("\n", i);
     return end < 0 ? sql.length : end;
   }
-  if (c === "/" && sql[i + 1] === "*") {
-    const end = sql.indexOf("*/", i + 2);
-    return end < 0 ? sql.length : end + 2;
-  }
+  if (c === "/" && sql[i + 1] === "*") return endOfBlockComment(sql, i);
   if (c === "'" || c === '"') {
     let j = i + 1;
     while (j < sql.length && !(sql[j] === c && sql[j + 1] !== c)) j += sql[j] === c ? 2 : 1;
@@ -127,20 +142,34 @@ export function interpolate(sql, values, where) {
   return out;
 }
 
+/** The first place at or after `i` that is neither white space nor inside a comment; `end` when all of it is. */
+function firstWord(sql, i, end) {
+  while (i < end) {
+    const two = sql.slice(i, i + 2);
+    if (two === "--" || two === "/*") i = endOfQuoted(sql, i);
+    else if (/\s/.test(sql[i])) i += 1;
+    else return i;
+  }
+  return end;
+}
+
 /**
  * The statements of a stretch of SQL, cut at each semicolon outside strings,
- * quoted names, dollar-quoted bodies and comments, each with the line its
- * first word is on (counting from `firstLine`).
+ * quoted names, dollar-quoted bodies and comments. Each starts at its first
+ * word, past the comments above it, and comes with the line that word is on
+ * (counting from `firstLine`): PostgreSQL gives the place of an error as a
+ * distance from the start of what it was sent.
  */
 export function splitStatements(sql, firstLine = 1) {
   const statements = [];
   let start = 0;
+  let line = firstLine;
+  let counted = 0;
   const add = (end) => {
-    const text = sql.slice(start, end);
-    if (hasStatements(text)) {
-      const lead = /^(?:\s|--[^\n]*(?:\n|$))*/.exec(text)[0];
-      const line = firstLine + (sql.slice(0, start + lead.length).match(/\n/g)?.length ?? 0);
-      statements.push({ text: text.trim(), line });
+    const from = firstWord(sql, start, end);
+    if (from < end) {
+      for (; counted < from; counted += 1) if (sql[counted] === "\n") line += 1;
+      statements.push({ text: sql.slice(from, end).trim(), line });
     }
     start = end;
   };
@@ -208,12 +237,6 @@ function parsePrompt(args, where) {
   return { text, name };
 }
 
-/** What is left of a chunk once comments and blank lines are taken out. */
-const hasStatements = (sql) =>
-  sql
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .split("\n")
-    .some((line) => line.replace(/--.*$/, "").trim() !== "");
 
 async function main(file) {
   const label = basename(file);

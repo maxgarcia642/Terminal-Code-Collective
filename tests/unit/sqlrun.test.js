@@ -42,15 +42,38 @@ describe("SQL: cutting a script into statements", () => {
       'SELECT 1 AS ";"; /* ; */ SELECT 2',
     ].join("\n");
     expect(splitStatements(sql, 10)).toEqual([
-      { text: "-- a comment first\nSELECT ';' AS semi;", line: 11 },
+      { text: "SELECT ';' AS semi;", line: 11 },
       { text: "CREATE FUNCTION f() RETURNS int AS $$\n  SELECT 1; -- inside the body\n$$ LANGUAGE sql;", line: 13 },
       { text: 'SELECT 1 AS ";";', line: 16 },
-      { text: "/* ; */ SELECT 2", line: 16 },
+      { text: "SELECT 2", line: 16 },
     ]);
+  });
+
+  it("starts a statement at its first word, so an error's place counts from the line it is given", () => {
+    // Sent with the comments above it, "SELECT nope" was reported three lines
+    // too low: once for the line it is on, and once more for each comment.
+    const [statement] = splitStatements("-- one\n-- two\n/* three\n   four */\nSELECT 1,\n  nope;\n");
+    expect(statement).toEqual({ text: "SELECT 1,\n  nope;", line: 5 });
   });
 
   it("finds nothing to run in blank lines and comments", () => {
     expect(splitStatements("\n-- only a comment\n\n", 1)).toEqual([]);
+    expect(splitStatements("/* a /* b */ still a comment; */\n")).toEqual([]);
+    expect(splitStatements("SELECT 1; -- and no more")).toEqual([{ text: "SELECT 1;", line: 1 }]);
+  });
+
+  it("lets a block comment hold another, as PostgreSQL does", () => {
+    expect(splitStatements("/* off: /* why */ DROP TABLE a; */ SELECT 1; SELECT 2;").map(({ text }) => text)).toEqual(["SELECT 1;", "SELECT 2;"]);
+    expect(splitStatements("/***/ SELECT 1; /* never closed /* */ SELECT 2;").map(({ text }) => text)).toEqual(["SELECT 1;"]);
+    expect(interpolate("/* /* :'who' */ :'who' */", {}, "main.sql:1")).toBe("/* /* :'who' */ :'who' */");
+  });
+
+  it("knows a dollar quote with a number or an accent in its name, and leaves $1 a parameter", () => {
+    for (const tag of ["$fn1$", "$_2$", "$été$", "$$"]) {
+      const body = `DO ${tag} BEGIN PERFORM 1; END ${tag};`;
+      expect(splitStatements(`${body}\nSELECT 2;`), tag).toEqual([{ text: body, line: 1 }, { text: "SELECT 2;", line: 2 }]);
+    }
+    expect(splitStatements("PREPARE p AS SELECT $1::int + $2::int; EXECUTE p(1, 2);")).toHaveLength(2);
   });
 });
 

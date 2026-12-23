@@ -11,6 +11,7 @@ import http from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createRunner } from "../../runner/server.mjs";
 import { loadWorkspaces } from "../../runner/workspaces.mjs";
 import { argumentProblem, CONNECTOR_LIMITS, loadConnectors } from "../../runner/connectors.mjs";
@@ -346,8 +347,7 @@ describe("calling a tool", () => {
     const answer = await call("other", "slow", {});
     expect(answer.status).toBe(504);
     expect(answer.body.error).toMatch(/did not answer within 1 seconds/);
-    await pause(200);
-    expect(linesOf(otherLog).some((line) => line.startsWith("cancelled "))).toBe(true);
+    await expect.poll(() => linesOf(otherLog).some((line) => line.startsWith("cancelled ")), { timeout: 5000 }).toBe(true);
   });
 
   it("runs one tool at a time on a server", async () => {
@@ -398,6 +398,20 @@ describe("the workspaces file", () => {
     expect(() => one({ args: ["src/server.mjs"], cwd: root })).toThrow(/inside a workspace/);
   });
 
+  it("sees a file in a workspace however an argument spells it", () => {
+    const server = join(root, "src", "server.mjs");
+    for (const arg of [`--config=${server}`, "--config=copy/src/server.mjs", pathToFileURL(server).href, `--import=${pathToFileURL(server).href}`]) {
+      expect(() => one({ args: [fake, arg] }), arg).toThrow(/inside a workspace/);
+    }
+    // What is no such file is only text to the runner.
+    const plain = [fake, `--config=${configPath}`, "--name=", "--level=3", "file:///nowhere/at/all", "a=copy/src/none.mjs"];
+    expect(one({ args: plain })[0].args).toEqual(plain);
+  });
+
+  it("refuses a program given by part of a path, which could mean one in a workspace", () => {
+    for (const command of ["../copy/bin/server", "./server", "copy/bin/server"]) expect(() => one({ command }), command).toThrow(/"command" must be one plain word, or the full path/);
+  });
+
   it("refuses an entry without a list of tools", () => {
     expect(() => one({ tools: undefined })).toThrow(/"tools" must list/);
     expect(() => one({ tools: [] })).toThrow(/"tools" must list/);
@@ -426,5 +440,14 @@ describe("argumentProblem", () => {
     expect(argumentProblem(schema, { mode: "a", n: "1" })).toMatch(/should be integer or null/);
     expect(argumentProblem(schema, { mode: "a", other: true })).toBeNull();
     expect(argumentProblem(undefined, { anything: 1 })).toBeNull();
+  });
+
+  it("compares what an enum lists by value, objects and arrays too", () => {
+    const listed = { type: "object", properties: { range: { enum: [[0, 10], { from: 5, to: null }, "all"] } } };
+    expect(argumentProblem(listed, { range: [0, 10] })).toBeNull();
+    expect(argumentProblem(listed, { range: { to: null, from: 5 } })).toBeNull();
+    expect(argumentProblem(listed, { range: "all" })).toBeNull();
+    expect(argumentProblem(listed, { range: [0, 11] })).toMatch(/must be one of \[0,10\], \{"from":5,"to":null\}, "all"/);
+    expect(argumentProblem(listed, { range: { from: 5 } })).toMatch(/must be one of/);
   });
 });

@@ -12,13 +12,14 @@
  *           arrives in a request
  *   undo    put back what an edit changed; show `git diff`
  *
- * The config file lives outside every workspace, so nothing working inside a
- * workspace can widen its own permissions.
+ * The config file, the settings file that names it and the runner itself must
+ * lie outside every workspace, or workspace mode does not start: nothing
+ * working inside a workspace can widen its own permissions.
  *
- * What is never read, listed, searched or written: .git, node_modules, target,
- * dist, files whose name starts with .env, and key files (*.pem, *.key, *.pfx,
- * id_rsa*). Every path is checked twice, as written and after links are
- * followed, and must stay inside the workspace.
+ * What is never read, listed, searched, written or shown in a diff: .git,
+ * node_modules, target, dist, files whose name starts with .env, and key files
+ * (*.pem, *.key, *.pfx, id_rsa*). Every path is checked twice, as written and
+ * after links are followed, and must stay inside the workspace.
  *
  * This is not a sandbox either. A check runs the project's own code with the
  * rights of whoever started the runner. Whoever may edit a file and then run a
@@ -32,9 +33,10 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { childEnvironment, killTree, SessionError } from "./sessions.mjs";
 
@@ -51,6 +53,8 @@ export const WORKSPACE_LIMITS = {
   checkOutput: 12_000,
   checkBuffer: 400_000,
   diffBytes: 200 * 1024,
+  // Windows takes at most 32,767 characters on one command line.
+  namesPerCommand: 16_000,
   keptChecks: 20,
 };
 
@@ -87,6 +91,15 @@ function inside(root, path) {
 }
 
 const closed = (parts) => parts.some((part) => CLOSED_FOLDERS.has(part.toLowerCase()) || CLOSED_FILES.some((pattern) => pattern.test(part)));
+/** The same for a real place, given from the workspace's root ("" is the root). */
+const closedPlace = (rest) => closed(rest.split(sep).filter(Boolean));
+
+/** Where the nearest folder above a path that exists really is, from the root; null when that is outside it. */
+function folderPlace(root, absolute) {
+  let folder = dirname(absolute);
+  while (!existsSync(folder)) folder = dirname(folder);
+  return inside(root, realpathSync.native(folder));
+}
 
 function segments(rel, allowEmpty) {
   if (typeof rel !== "string") throw new WorkspaceError(400, "A path is needed.");
@@ -101,6 +114,16 @@ function segments(rel, allowEmpty) {
     }
   }
   return parts;
+}
+
+/** Whether anything has this name, a link that leads nowhere included. */
+function isThere(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Where a workspace-relative path really is, or a refusal. */
@@ -118,13 +141,52 @@ function locate(workspace, rel, { allowEmpty = false } = {}) {
     // A link or a junction may lead elsewhere: judge the place it leads to.
     const rest = inside(workspace.root, real);
     if (rest === null) throw new WorkspaceError(403, "That path leads out of the workspace.");
-    if (closed(rest.split(sep).filter(Boolean))) throw new WorkspaceError(403, "That part of the workspace is closed.");
+    if (closedPlace(rest)) throw new WorkspaceError(403, "That part of the workspace is closed.");
   } else {
-    let parent = dirname(absolute);
-    while (!existsSync(parent)) parent = dirname(parent);
-    if (inside(workspace.root, realpathSync.native(parent)) === null) throw new WorkspaceError(403, "That path leads out of the workspace.");
+    // A link to a place that does not exist yet cannot be followed, but writing
+    // to it would make the file there, wherever that is.
+    if (isThere(absolute)) throw new WorkspaceError(403, "That path is a link that leads nowhere.");
+    // A new file goes where its folder really is, and that is judged the same way.
+    const rest = folderPlace(workspace.root, absolute);
+    if (rest === null) throw new WorkspaceError(403, "That path leads out of the workspace.");
+    if (closedPlace(rest)) throw new WorkspaceError(403, "That part of the workspace is closed.");
   }
   return { path: parts.join("/"), absolute, exists: real !== null };
+}
+
+/**
+ * Whether a name that git gave may be shown: the closed parts, and what lies
+ * behind a link out of the workspace, are not. A link itself is, since its diff
+ * is only where it leads.
+ */
+function showable(root) {
+  const folders = new Map();
+  return (name) => {
+    const parts = name.split("/").filter(Boolean);
+    if (closed(parts)) return false;
+    const folder = parts.slice(0, -1).join("/");
+    if (!folders.has(folder)) {
+      const rest = folderPlace(root, join(root, ...parts));
+      folders.set(folder, rest !== null && !closedPlace(rest));
+    }
+    return folders.get(folder);
+  };
+}
+
+/** Names in lists short enough for one command line. */
+function* inCommands(names, room = WORKSPACE_LIMITS.namesPerCommand) {
+  let list = [];
+  let used = 0;
+  for (const name of names) {
+    if (list.length > 0 && used + name.length > room) {
+      yield list;
+      list = [];
+      used = 0;
+    }
+    list.push(name);
+    used += name.length + 3; // the space, and the quotes a name with a blank gets
+  }
+  if (list.length > 0) yield list;
 }
 
 const isBinary = (buffer) => buffer.subarray(0, 8192).includes(0);
@@ -194,12 +256,32 @@ function checkOf(name, raw, root) {
   };
 }
 
+const RUNNER_FOLDER = fileURLToPath(new URL(".", import.meta.url));
+
+/** A path's places: as it is written, in the folder that really is, and where it leads when it is a link. */
+function placesOf(path) {
+  const full = resolve(path);
+  return [full, join(realpathSync.native(dirname(full)), basename(full)), realpathSync.native(full)];
+}
+
+/**
+ * What decides what may be done in a workspace must not lie in one: whoever
+ * works there could change it, and the change would hold from the next start.
+ */
+function keepOutside(list, what, path, instead = "Move it out of every workspace.") {
+  for (const place of placesOf(path)) {
+    const holder = list.find((workspace) => inside(workspace.root, place) !== null);
+    if (holder) throw new Error(`${what} lies inside workspace "${holder.name}", so whoever edits there could change what the runner allows. ${instead}`);
+  }
+}
+
 /**
  * Reads and checks a workspaces config. Throws an Error that says what is
  * wrong; `error.code === "DEPTH"` when workspace mode is refused because this
- * process is already inside a workshop.
+ * process is already inside a workshop. `settingsFiles` are the files that the
+ * runner's settings were read from.
  */
-export function loadWorkspaces(configPath, env = process.env) {
+export function loadWorkspaces(configPath, env = process.env, { settingsFiles = [] } = {}) {
   const depth = currentDepth(env);
   if (depth >= 1) {
     const error = new Error(
@@ -232,6 +314,9 @@ export function loadWorkspaces(configPath, env = process.env) {
       }
     }
   }
+  keepOutside(list, "the workspaces file", configPath);
+  for (const file of settingsFiles) keepOutside(list, `the settings file ${file}`, file);
+  keepOutside(list, "the runner itself", RUNNER_FOLDER, "Name a copy of that folder as the workspace instead.");
   return { depth, workspaces: list };
 }
 
@@ -244,7 +329,7 @@ export class Workspaces {
       workspaces.map((workspace) => [
         workspace.name,
         // history: what each file held before every edit of this launch, oldest first (null: it did not exist).
-        { ...workspace, history: new Map(), running: null, runs: new Map(), isGit: this.#isGit(workspace.root) },
+        { ...workspace, history: new Map(), lastChange: Promise.resolve(), running: null, runs: new Map(), isGit: this.#isGit(workspace.root) },
       ]),
     );
   }
@@ -353,8 +438,23 @@ export class Workspaces {
     return { matches, truncated };
   }
 
+  /**
+   * Changes to a workspace happen one at a time, in the order they came in. Two
+   * edits of one file at the same moment would otherwise both start from the
+   * text before either, and the second to be written would undo the first.
+   */
+  #inTurn(workspace, change) {
+    const done = workspace.lastChange.then(change);
+    workspace.lastChange = done.catch(() => {}); // a refused change does not hold up the next one
+    return done;
+  }
+
   async edit(name, body) {
     const workspace = this.#workspace(name);
+    return this.#inTurn(workspace, () => this.#edit(workspace, body));
+  }
+
+  async #edit(workspace, body) {
     const found = locate(workspace, body.path);
     const remember = (before) => {
       if (!workspace.history.has(found.path)) workspace.history.set(found.path, []);
@@ -364,7 +464,14 @@ export class Workspaces {
       if (found.exists) throw new WorkspaceError(409, "That file exists already.");
       if (!existsSync(dirname(found.absolute))) throw new WorkspaceError(404, "The folder for that file does not exist.");
       if (Buffer.byteLength(body.create) > WORKSPACE_LIMITS.fileBytes) throw new WorkspaceError(413, "That file is larger than workspace mode handles.");
-      await writeFile(found.absolute, body.create, "utf8");
+      try {
+        // "wx": fails when the file is there. Another program may have made it
+        // since it was looked for.
+        await writeFile(found.absolute, body.create, { encoding: "utf8", flag: "wx" });
+      } catch (error) {
+        if (error.code === "EEXIST") throw new WorkspaceError(409, "That file exists already.");
+        throw error;
+      }
       remember(null);
       return { path: found.path, changed: true, linesBefore: 0, linesAfter: linesOf(body.create).length };
     }
@@ -395,6 +502,10 @@ export class Workspaces {
   /** Undoes the last edit of one file, or every edit of this launch. Touches nothing else. */
   async revert(name, path) {
     const workspace = this.#workspace(name);
+    return this.#inTurn(workspace, () => this.#revert(workspace, path));
+  }
+
+  async #revert(workspace, path) {
     const putBack = async (rel, before) => {
       const found = locate(workspace, rel);
       if (before === null) {
@@ -422,14 +533,36 @@ export class Workspaces {
     return { ok: true, restored };
   }
 
+  /**
+   * What changed in the workspace, by names from its own root. The workspace
+   * may be one folder of a larger checkout, so git is asked about that folder
+   * only; and it is asked for names first, so that no line of a closed file is
+   * ever read out.
+   */
   diff(name) {
     const workspace = this.#workspace(name);
-    if (!workspace.isGit) return { git: false, diff: "", files: [] };
-    const status = this.#git(workspace.root, ["status", "--porcelain", "--untracked-files=all"]);
-    const diff = this.#git(workspace.root, ["--no-pager", "-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-textconv"]);
-    if (status === null || diff === null) return { git: false, diff: "", files: [] };
-    const files = status.split(/\r?\n/).filter(Boolean).map((line) => line.slice(3).replace(/^.* -> /, "").replace(/^"|"$/g, ""));
-    return { git: true, diff: diff.length > WORKSPACE_LIMITS.diffBytes ? diff.slice(0, WORKSPACE_LIMITS.diffBytes) : diff, files };
+    const none = { git: false, diff: "", files: [] };
+    if (!workspace.isGit) return none;
+    const { root } = workspace;
+    const prefix = this.#git(root, ["rev-parse", "--show-prefix"]);
+    const status = this.#git(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", "."]);
+    const changed = this.#git(root, ["diff", "--relative", "--name-only", "-z", "--no-renames", "--no-ext-diff"]);
+    if (prefix === null || status === null || changed === null) return none;
+    const mayShow = showable(root);
+    // git status names files from the root of the checkout, after two letters and a blank.
+    const above = prefix.replace(/\r?\n$/, "");
+    const files = status.split("\0").filter(Boolean).map((entry) => entry.slice(3)).map((file) => (file.startsWith(above) ? file.slice(above.length) : file)).filter(mayShow);
+    let diff = "";
+    for (const names of inCommands(changed.split("\0").filter((file) => file !== "" && mayShow(file)))) {
+      if (diff.length >= WORKSPACE_LIMITS.diffBytes) break;
+      const part = this.#git(root, [
+        "--no-pager", "--literal-pathspecs", "-c", "core.quotepath=off",
+        "diff", "--relative", "--no-renames", "--submodule=short", "--no-color", "--no-ext-diff", "--no-textconv", "--", ...names,
+      ]);
+      if (part === null) return none;
+      diff += part;
+    }
+    return { git: true, diff: diff.slice(0, WORKSPACE_LIMITS.diffBytes), files };
   }
 
   startCheck(name, checkName, path) {

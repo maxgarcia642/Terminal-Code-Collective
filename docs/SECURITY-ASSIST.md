@@ -54,13 +54,15 @@ provider's.
   when the tab closes.
 - **Forget:** one control deletes the stored key and its encryption key.
 - **What encryption does not do:** it protects a key at rest. It does not
-  stop script that runs inside the page. So the page allows no third-party
-  scripts at run time, under a strict Content Security Policy, and the rule
-  holds in both lanes.
+  stop script that runs inside the page. So the page must load no third-party
+  script at run time, in both lanes, and before Assist keeps a key a strict
+  Content Security Policy has to hold it to that. `PLANNED` (M2): the page
+  sends no such policy yet.
 - **Desktop:** the operating system's keychain (Tauri keychain plugin, M9).
 
 Held by: `PLANNED` (M2) unit tests of the store (round trip, forget, session
-only, a non-extractable key) and a CSP check on the built `index.html`.
+only, a non-extractable key), the policy itself, and a check of it on the built
+`index.html`.
 
 ## 4. Consent (C9)
 

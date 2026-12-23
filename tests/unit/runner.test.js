@@ -5,9 +5,15 @@
 // the answer. A runner that needed its input up front, or a toolchain that
 // held the prompt back in a buffer, fails here.
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import http from "node:http";
-import { createRunner } from "../../runner/server.mjs";
+import { spawnSync } from "node:child_process";
+import fs, { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRunner, loopbackHosts, refusal } from "../../runner/server.mjs";
 import { childEnvironment } from "../../runner/sessions.mjs";
 import { LANGUAGES, detectAll } from "../../runner/languages.mjs";
 import siteLanguages from "../../src/data/languages.json";
@@ -145,6 +151,60 @@ describe("who may reach the runner", () => {
     }
   });
 
+  it("answers an address that cannot be read, and goes on running", async () => {
+    for (const path of ["//", "///", "//["]) expect((await raw({ path })).status, path).toBe(400);
+    expect((await raw({ headers: auth() })).status).toBe(200);
+  });
+
+  it("loses one answer, and goes on running, when a new build takes a file away under it", async () => {
+    const dist = mkdtempSync(join(tmpdir(), "tcc-dist-"));
+    writeFileSync(join(dist, "app.js"), "// the page's code\n");
+    const built = createRunner({ port: 0, toolchains: new Map(), dist });
+    const at = await built.listen();
+    const fetched = () =>
+      new Promise((resolve) => {
+        const req = http.get({ host: "127.0.0.1", port: at, path: "/app.js" }, (res) => {
+          let text = "";
+          res.on("data", (chunk) => (text += chunk));
+          res.on("error", () => {});
+          res.on("close", () => resolve({ status: res.statusCode, whole: res.complete, text }));
+        });
+        req.on("error", () => resolve({ whole: false, text: "" }));
+      });
+    /** One request while `name` of node:fs behaves as if the file had just gone. */
+    const fetchedWith = async (name, stand) => {
+      const real = fs[name];
+      fs[name] = stand(real);
+      syncBuiltinESMExports();
+      try {
+        return await fetched();
+      } finally {
+        fs[name] = real;
+        syncBuiltinESMExports();
+      }
+    };
+    try {
+      // Gone before it is measured, and gone before it is opened.
+      const unmeasured = await fetchedWith("statSync", (real) => (file, ...rest) => real(`${file}.gone`, ...rest));
+      expect(unmeasured).toMatchObject({ status: 500, whole: true });
+      const unopened = await fetchedWith("createReadStream", (real) => (file, ...rest) => real(`${file}.gone`, ...rest));
+      expect(unopened).toMatchObject({ whole: false, text: "" });
+      expect(await fetched()).toEqual({ status: 200, whole: true, text: "// the page's code\n" });
+    } finally {
+      await built.close();
+      rmSync(dist, { recursive: true, force: true });
+    }
+  });
+
+  it("knows its own address without a port when it listens on 80, which browsers leave out", () => {
+    const token = "t".repeat(48);
+    const asked = (host) => ({ method: "GET", headers: { host, origin: `http://${host}`, "x-tcc-token": token } });
+    for (const host of ["127.0.0.1", "localhost", "[::1]", "localhost:80"]) expect(refusal(asked(host), { port: 80, token }), host).toBeNull();
+    expect(refusal(asked("attacker.example"), { port: 80, token })).toMatchObject({ status: 403 });
+    expect(refusal(asked("localhost"), { port: 8787, token })).toMatchObject({ status: 403 });
+    expect(loopbackHosts(8787)).toEqual(["127.0.0.1:8787", "localhost:8787", "[::1]:8787"]);
+  });
+
   it("keeps the runner's other environment variables away from the program", () => {
     const env = childEnvironment({ PATH: "/bin", Path: "C:\\Windows", GH_TOKEN: "x", AWS_SECRET_ACCESS_KEY: "y", TCC_TEST_SECRET: "z", HOME: "/home/a" }, { PYTHONUNBUFFERED: "1" });
     expect(env).toEqual({ PATH: "/bin", Path: "C:\\Windows", HOME: "/home/a", PYTHONUNBUFFERED: "1" });
@@ -224,6 +284,11 @@ describe("every language the runner lists", () => {
     for (const claimed of siteLanguages.runner) expect(LANGUAGES.map((l) => l.id)).toContain(claimed.language);
   });
 
+  it("says of each what has to be installed for it, for the page to pass on", async () => {
+    for (const entry of JSON.parse((await raw({ headers: auth() })).text).languages) expect(entry.needs, entry.id).toMatch(/\w/);
+    expect(LANGUAGES.find((l) => l.id === "typescript").needs).toContain("Node.js 23.6 or newer");
+  });
+
   for (const language of LANGUAGES) {
     const installed = toolchains.has(language.id);
     it.skipIf(!installed)(
@@ -237,6 +302,79 @@ describe("every language the runner lists", () => {
       180_000,
     );
   }
+
+  it.skipIf(!toolchains.has("javascript"))("JavaScript: ends by itself after the prompt of Node's own documentation, too", async () => {
+    const code = [
+      'import * as readline from "node:readline/promises";',
+      'import { stdin as input, stdout as output } from "node:process";',
+      "const rl = readline.createInterface({ input, output });",
+      'console.log("hello " + (await rl.question("name: ")));',
+      "rl.close();",
+      "",
+    ].join("\n");
+    const result = await converse("javascript", code, [{ waitFor: "name", send: "Ada\n" }], { timeoutMs: 15_000 });
+    expect(result.output).toContain("hello Ada");
+    expect(result.exit, result.output).toBe(0);
+  }, 40_000);
+
+  it.skipIf(!toolchains.has("javascript"))("JavaScript: stays for a second question after closing the interface of the first", async () => {
+    const code = [
+      'const readline = require("readline");',
+      "const ask = (question) => new Promise((done) => {",
+      "  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });",
+      "  rl.question(question, (answer) => { rl.close(); done(answer); });",
+      "});",
+      'ask("first: ").then(async (first) => console.log(first + " and " + (await ask("second: "))));',
+      "",
+    ].join("\n");
+    const result = await converse("javascript", code, [{ waitFor: "first", send: "Ada\n" }, { waitFor: "second", send: "Grace\n" }], { timeoutMs: 15_000 });
+    expect(result.unanswered, result.output).toBe(0);
+    expect(result.output).toContain("Ada and Grace");
+    expect(result.exit, result.output).toBe(0);
+  }, 40_000);
+
+  it.skipIf(!toolchains.has("javascript"))("JavaScript: a program that reads all its input at once waits for it", async () => {
+    const code = 'const fs = require("fs");\nfs.writeSync(1, "ready\\n");\nconsole.log("read " + fs.readFileSync(0, "utf8").trim().split("\\n").length + " lines");\n';
+    const result = await converse("javascript", code, [{ waitFor: "ready", send: "a\nb\n" }], { timeoutMs: 15_000, endInput: true });
+    expect(result.output).toContain("read 2 lines");
+    expect(result.exit, result.output).toBe(0);
+  }, 40_000);
+
+  it("leaves a Node program's input alone until the program asks for it", () => {
+    const preload = fileURLToPath(new URL("../../runner/node-stdin.cjs", import.meta.url));
+    const held = (code) => {
+      const r = spawnSync(process.execPath, ["--require", preload, "-e", `${code}; require("fs").writeSync(1, String(process.getActiveResourcesInfo().length))`], { encoding: "utf8", input: "", windowsHide: true });
+      return r.stdout || r.stderr;
+    };
+    expect(held("0")).toBe("0");
+    expect(held("process.stdin")).toBe("1");
+  });
+
+  it("Java: runs a class that is in a package by its full name, and takes only a real package line for one", () => {
+    const java = LANGUAGES.find((language) => language.id === "java");
+    const mainClass = (code) => java.plan({ command: "java", javac: "javac" }, code).run.args.at(-1);
+    const main = "class Main { public static void main(String[] args) {} }";
+    expect(mainClass(`public ${main}`)).toBe("Main");
+    expect(mainClass(`package school.week3;\n\npublic ${main}`)).toBe("school.week3.Main");
+    expect(mainClass(`// Week 3\n/* a * star\n ** and more */\n\tpackage school . week3 ;\npublic ${main}`)).toBe("school.week3.Main");
+    expect(mainClass(`\uFEFFpackage a;\n${main}`)).toBe("a.Main");
+    expect(mainClass(`/*\npackage no;\n*/\npublic ${main}`)).toBe("Main");
+    expect(mainClass(`public class Main {\n  String s = """\npackage no;\n""";\n  public static void main(String[] args) {}\n}`)).toBe("Main");
+    // Java's names may hold the letters of any language.
+    expect(mainClass(`package año.übung;\n\npublic ${main.replace("Main", "Überblick")}`)).toBe("año.übung.Überblick");
+    expect(java.plan({ command: "java", javac: "javac" }, `public ${main.replace("Main", "Año2026")}`).file).toBe("Año2026.java");
+    // Many comments and no package line: answered at once, not after trying every way to divide them.
+    const started = Date.now();
+    expect(mainClass(`${"/* c */ ".repeat(5000)}\npublic ${main}`)).toBe("Main");
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it.skipIf(!toolchains.has("java"))("Java: runs a program that is in a package", async () => {
+    const code = "package school.week3;\n\npublic class Main {\n  public static void main(String[] args) {\n    System.out.println(\"in \" + Main.class.getPackageName());\n  }\n}\n";
+    const result = await converse("java", code, []);
+    expect(result.output).toContain("in school.week3");
+    expect(result.exit, result.output).toBe(0);
+  }, 120_000);
 
   const sql = toolchains.has("sql");
   it("offers SQL wherever the project's own dependencies are installed (PGlite and pgTAP are among them)", () => {
@@ -253,9 +391,9 @@ describe("every language the runner lists", () => {
   }, 120_000);
 
   it.skipIf(!sql)("SQL: names the line of the first error, and runs nothing after it", async () => {
-    const code = ["SELECT 1 AS one;", "SELECT *", "  FROM nowhere;", "SELECT 'not reached' AS two;", ""].join("\n");
+    const code = ["SELECT 1 AS one;", "-- a comment above it,", "-- which does not move the line", "SELECT *", "  FROM nowhere;", "SELECT 'not reached' AS two;", ""].join("\n");
     const result = await converse("sql", code, []);
-    expect(result.output).toContain('main.sql:3: ERROR:  relation "nowhere" does not exist');
+    expect(result.output).toContain('main.sql:5: ERROR:  relation "nowhere" does not exist');
     expect(result.output).not.toContain("not reached");
     expect(result.exit, result.output).toBe(1);
   }, 120_000);
@@ -340,6 +478,8 @@ describe.skipIf(!python)("runaway output", () => {
   it("is cut off at the cap instead of filling memory", async () => {
     const small = createRunner({ port: 0, toolchains, limits: { maxOutputBytes: 50_000, pollMs: 2000 } });
     const smallPort = await small.listen();
+    const stops = vi.spyOn(small.sessions, "stop");
+    let kept = 0;
     try {
       const headers = { "x-tcc-token": small.token, "content-type": "application/json" };
       const start = await fetch(`http://127.0.0.1:${smallPort}/exec/run`, { method: "POST", headers, body: JSON.stringify({ language: "python", code: 'while True:\n    print("x" * 1000)\n' }) });
@@ -350,6 +490,7 @@ describe.skipIf(!python)("runaway output", () => {
       while (exit === null) {
         const batch = await (await fetch(`http://127.0.0.1:${smallPort}/exec/run/${id}/events?from=${from}`, { headers })).json();
         from = batch.next;
+        for (const event of batch.events) if (event.type === "out") kept += event.text.length;
         const done = batch.events.find((e) => e.type === "exit");
         if (done) {
           exit = done.code;
@@ -358,8 +499,26 @@ describe.skipIf(!python)("runaway output", () => {
       }
       expect(exit).toBe(130);
       expect(reason).toContain("output");
+      // What the program prints until it is gone is not kept, and does not ask
+      // for the stop over and over.
+      expect(kept).toBe(50_000);
+      expect(stops).toHaveBeenCalledTimes(1);
     } finally {
       await small.close();
     }
+  }, 40_000);
+});
+
+describe.skipIf(!python)("closing the runner while a program runs", () => {
+  it("ends the program and removes its folder before it says it is closed", async () => {
+    const closing = createRunner({ port: 0, toolchains });
+    await closing.listen();
+    const { id } = await closing.sessions.start({ language: "python", code: 'input("still here: ")\n' });
+    const session = closing.sessions.get(id);
+    await expect.poll(() => session.events.some((e) => e.type === "out"), { timeout: 20_000 }).toBe(true);
+    expect(existsSync(session.dir)).toBe(true);
+    await closing.close();
+    expect(session.stage).toBe("exited");
+    expect(existsSync(session.dir)).toBe(false);
   }, 40_000);
 });

@@ -18,7 +18,8 @@ Specifically:
 - Linters are invoked as subprocesses; their output is parsed, their code is not
   incorporated.
 - **TruffleHog is rejected.** AGPL network copyleft is hazardous for a hosted
-  service. Use Gitleaks (MIT) for upload secret scanning.
+  service. Use Gitleaks (MIT) for upload secret scanning. (`PLANNED`: nothing is
+  uploaded today, a chosen file is read in the browser.)
 
 ## Rationale
 Invocation across a process or network boundary does not create a derivative

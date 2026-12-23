@@ -14,6 +14,8 @@ import { LiveSession } from "./live/session.js";
 import { connectRunner } from "./live/runner.js";
 import { runBatch, batchConfigured, fetchRuntimes } from "./batch.js";
 import { analyze, formatReport } from "./analysis/analyze.js";
+import { runMode, whyUnavailable } from "./runMode.js";
+import { idleInputAction, latestOnly, queuedLineLabel, settledWithin } from "./inputBox.js";
 import {
   BUILT_IN,
   DEPLOYMENT_FILE,
@@ -46,14 +48,18 @@ const TABS = {
   custom: { label: "your code", filename: null, language: null, run: "detect" },
 };
 
-/** Languages this page runs by itself, with no runner and no server. */
-const IN_BROWSER = { python: "live-python", javascript: "live-script", brainfuck: "live-script" };
+// The runner answers within milliseconds: it is on this computer. A click on
+// EXECUTE waits no longer than this for an answer that does not come.
+const RUNNER_WAIT_MS = 5000;
 
 let editors = {};
 let terminal;
 let session;
 let turtle;
 let runner = null; // the local runner, when this page was served by it
+let runnerReady = null; // settles once it is known whether there is one
+let runnerKnown = false;
+let takeBack = null; // set while an EXECUTE waits for that: calling it takes the click back
 let batchQueue = [];
 let batchRunning = false;
 
@@ -162,12 +168,7 @@ function updateInputPlaceholder() {
 }
 
 /** Where a language runs right now: in the page, on the runner, on a hosted engine, or nowhere. */
-function runModeFor(language) {
-  if (IN_BROWSER[language]) return IN_BROWSER[language];
-  if (runner?.find(language)) return "runner";
-  if (batchConfigured) return "batch";
-  return "unavailable";
-}
+const runModeFor = (language) => runMode(language, { runner, batchConfigured });
 
 function currentSource() {
   const tab = activeTab();
@@ -199,7 +200,9 @@ async function executeCode() {
     session.interrupt();
     return;
   }
+  if (takeBack) return takeBack();
   if (batchRunning) return;
+  if (!runnerKnown && !currentSource().run.startsWith("live-") && !(await runnerAnswered())) return;
 
   const src = currentSource();
   showHexagonMonitor();
@@ -231,17 +234,37 @@ async function executeCode() {
   if (src.run === "runner") return runOnThisComputer(src);
   if (src.run === "batch") return runOnBackend(src);
 
-  banner(`${src.label} needs the local runner`);
-  terminal.write(
-    YELLOW(
-      `${src.label} cannot run inside a browser page, so it runs on your own computer with the\r\n` +
-        "compiler or interpreter you already have. Get the code, then in its folder:\r\n\r\n" +
-        "    npm ci\r\n    npm run local\r\n\r\n" +
-        "and open the address it prints. You then type into this terminal as usual.\r\n" +
-        "(Python, JavaScript and the C++ collective need nothing: they run right here.)\r\n",
-    ),
-  );
-  setStatus("Needs the local runner");
+  const why = whyUnavailable(src.language, src.label, runner);
+  banner(why.title);
+  terminal.write(YELLOW(why.lines.map((line) => `${line}\r\n`).join("")));
+  setStatus(why.status);
+}
+
+/**
+ * Waits until it is known whether there is a runner. A click in the moment
+ * before the runner has answered used to be told that Java needs the runner
+ * that was about to connect, or had its program sent to the hosted engine.
+ * False when the click was taken back meanwhile: the button says STOP as long
+ * as this lasts, and going to another tab does it too, whose program would have
+ * been started in place of the one that was asked for.
+ */
+async function runnerAnswered() {
+  setStatus("Looking for the local runner…");
+  setExecuteLabel(true);
+  const takenBack = await Promise.race([
+    new Promise((resolve) => (takeBack = () => resolve(true))),
+    settledWithin(runnerReady, RUNNER_WAIT_MS).then(() => false),
+  ]);
+  takeBack = null;
+  setExecuteLabel(false);
+  if (takenBack) setStatus("Stopped");
+  return !takenBack;
+}
+
+/** Stops the program that runs, or takes back the EXECUTE that still waits for the runner. */
+function stopRunning() {
+  if (session.running) session.interrupt();
+  else takeBack?.();
 }
 
 /** A real process on this computer, through the local runner. Input is typed live. */
@@ -261,7 +284,7 @@ async function runOnBackend(src) {
   banner(`HOSTED ENGINE · ${src.label} — this path takes its input up front`);
 
   const stdin = batchQueue.length ? batchQueue.join("\n") + "\n" : "";
-  terminal.write(DIM(`stdin: ${batchQueue.length} line(s)${batchQueue.length ? " — " + batchQueue.join(" | ") : ""}\r\n\r\n`));
+  terminal.write(DIM(`stdin: ${batchQueue.length} line(s)${batchQueue.length ? " — " + batchQueue.map(queuedLineLabel).join(" | ") : ""}\r\n\r\n`));
   batchQueue = [];
   batchRunning = true;
   $("execute-btn").disabled = true;
@@ -296,16 +319,17 @@ function handleInputBox() {
     terminal.submitLine(value);
     return;
   }
-  if (value === "") return;
-  showHexagonMonitor();
   // Only a hosted engine needs its input before the program starts. Everything
   // else is typed while the program runs, so there is nothing to queue.
-  if (currentSource().run !== "batch") {
+  const action = idleInputAction(value, currentSource().run);
+  if (action === "ignore") return;
+  showHexagonMonitor();
+  if (action === "explain") {
     terminal.write(DIM("(nothing is running — press EXECUTE, then type when the program asks)\r\n"));
     return;
   }
   batchQueue.push(value);
-  terminal.write(DIM(`[queued for the hosted engine] ${value}\r\n`));
+  terminal.write(DIM(`[queued for the hosted engine] ${queuedLineLabel(value)}\r\n`));
   updateInputPlaceholder();
 }
 
@@ -365,7 +389,7 @@ function createEditor(parent, code, language, readOnly = true) {
 }
 
 function switchTab(tabName) {
-  if (session.running) session.interrupt();
+  stopRunning();
   document.querySelectorAll(".tab").forEach((tab) => tab.classList.remove("active"));
   document.querySelectorAll(".code-panel").forEach((panel) => panel.classList.remove("active"));
   const selectedTab = document.querySelector(`[data-tab="${tabName}"]`);
@@ -384,22 +408,39 @@ function showDetected(detected, withMethod) {
   if (!langDisplay) return;
   const displayName = getLanguageDisplayName(detected.key);
   const cls = detected.confidence >= 90 ? "high" : detected.confidence >= 70 ? "medium" : "low";
-  const mode = { "live-python": "live, in this page", "live-script": "live, in this page", runner: "live, on this computer", batch: "hosted engine", unavailable: "needs the local runner" }[
-    runModeFor(detected.key)
-  ];
+  const mode = {
+    "live-python": "live, in this page",
+    "live-script": "live, in this page",
+    runner: "live, on this computer",
+    batch: "hosted engine",
+    unavailable: whyUnavailable(detected.key, displayName, runner).badge,
+  }[runModeFor(detected.key)];
   const how = withMethod ? ` via ${detected.method}` : "";
   langDisplay.innerHTML = `<span class="lang-badge ${cls}">${displayName}</span> <span class="confidence">(${detected.confidence}%${how} · ${mode})</span>`;
 }
 
+const nextUpload = latestOnly();
+
 function handleFileUpload(event) {
   const file = event.target.files[0];
   if (!file) return;
-  $("current-filename").textContent = file.name;
+  // Without this the browser does not report the same file chosen again, so a
+  // program edited on disk could not be loaded a second time.
+  event.target.value = "";
+  // Two files chosen quickly can finish reading out of order; the later choice
+  // is the one to keep. The name changes together with the text, because the
+  // name decides which language the text is run as.
+  const isLatest = nextUpload();
   const reader = new FileReader();
   reader.onload = (e) => {
+    if (!isLatest()) return;
     const content = e.target.result;
+    $("current-filename").textContent = file.name;
     editors.custom.dispatch({ changes: { from: 0, to: editors.custom.state.doc.length, insert: content } });
     showDetected(detectLanguage(content, file.name), true);
+  };
+  reader.onerror = () => {
+    if (isLatest()) setStatus(`Could not read ${file.name}`);
   };
   reader.readAsText(file);
 }
@@ -446,7 +487,7 @@ function describeRunner() {
     return;
   }
   const found = runner.languages.filter((l) => l.available);
-  const missing = runner.languages.filter((l) => !l.available && !l.off).map((l) => l.label);
+  const missing = runner.languages.filter((l) => !l.available && !l.off).map((l) => (l.needs ? `${l.label} (needs ${l.needs})` : l.label));
   const off = runner.languages.filter((l) => l.off).map((l) => l.label);
   status.textContent = `The local runner is connected. Found on this computer: ${found.length} of ${runner.languages.length}.`;
   list.replaceChildren(
@@ -701,7 +742,10 @@ function initializeApp() {
     canvas: $("turtle-canvas"),
     title: $("turtle-title"),
     closeButton: $("turtle-close"),
+    description: $("turtle-text"),
     onClose: () => session.closeTurtleWindow(),
+    // The program usually asks for something next.
+    returnFocus: () => terminal.focus(),
   });
   session = new LiveSession({ terminal, turtle, onStatus: setStatus });
 
@@ -775,7 +819,7 @@ function initializeApp() {
 
   $("close-terminal").addEventListener("click", () => {
     triggerShake($("close-terminal"));
-    if (session.running) session.interrupt();
+    stopRunning();
     $("triangle-terminal").classList.add("off");
     hideHexagonMonitor();
     setTimeout(() => $("terminal-off-overlay").classList.add("active"), 500);
@@ -807,8 +851,9 @@ function initializeApp() {
 
   // The local runner answers only when it served this page. Until it does (and
   // on the hosted site, where it never will) the page offers what runs here.
-  const runnerReady = connectRunner().then((found) => {
+  runnerReady = connectRunner().then((found) => {
     runner = found;
+    runnerKnown = true;
     if (runner) {
       const names = runner.languages.filter((l) => l.available).map((l) => l.label.split(" ")[0]);
       terminal.write(DIM(`Local runner connected: ${[...new Set(names)].join(", ")} run on this computer with live input.\r\n`));

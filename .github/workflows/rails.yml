@@ -9,11 +9,13 @@ name: Rails
 #             (scripts/check-licences.mjs)
 #   osv       no known vulnerability in package-lock.json or in the Python
 #             wheels ANALYZE serves (scripts/wheels.mjs)
+#   unit      the type check and every unit test, with the real compilers and
+#             interpreters of the runner's languages
 #
-# Each gate is first shown a planted breach and must catch it: the negative
-# tests in tests/unit/rails.test.js, and a planted vulnerable lockfile for
-# OSV-Scanner. Linux only. The full unit suite and the browser checks are not
-# run here yet: their Linux paths have not been tried (see the M0 report).
+# Each of the first two is first shown a planted breach and must catch it: the
+# negative tests in tests/unit/rails.test.js, and a planted vulnerable lockfile
+# for OSV-Scanner. Linux only. The browser checks and the coursework matrix are
+# not run here yet.
 
 on:
   pull_request:
@@ -120,3 +122,32 @@ jobs:
           "${RUNNER_TEMP}/osv-scanner" scan source \
             --lockfile=package-lock.json \
             --lockfile="${RUNNER_TEMP}/wheels/requirements.txt"
+
+  unit:
+    name: Unit tests on Linux, with the real toolchains
+    # Named, not "latest": the compilers come with the image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: The toolchains the language tests run are here
+        # A test whose toolchain is missing is skipped, not failed. Without
+        # this, an image that lost one would stay green and test less.
+        run: |
+          set -euo pipefail
+          for tool in python3 gcc g++ javac java rustc git; do
+            command -v "${tool}" || { echo "::error::${tool} is not on PATH, so its tests would be skipped"; exit 1; }
+          done
+      - name: Install the locked dependencies
+        run: npm ci --ignore-scripts
+      - name: Type check, then every unit test
+        # More time for each than on a desk: the cores are shared, and the
+        # compilers run beside the other tests.
+        run: npm test -- --testTimeout=20000 --hookTimeout=30000
