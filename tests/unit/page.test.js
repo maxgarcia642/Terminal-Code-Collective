@@ -29,6 +29,10 @@ describe("the page's pictures", () => {
     expect(pictures).toHaveLength(3);
     for (const picture of pictures) expect(picture).toMatch(/\balt="[^"]+"/);
   });
+
+  it("load the large one only when the screen that shows it opens", () => {
+    expect(/<img class="power-logo"[^>]*>/.exec(html)[0]).toContain('loading="lazy"');
+  });
 });
 
 describe("where a language runs", () => {
