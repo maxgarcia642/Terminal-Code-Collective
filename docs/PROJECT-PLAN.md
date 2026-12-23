@@ -486,7 +486,7 @@ L = likelihood, I = impact (High / Medium / Low). The owner of every risk is Max
 |---|---|---|
 | Pyodide | pinned 314.0.8 | Built |
 | Ruff WASM, Lizard | pinned 0.17, 1.26.1 (hash-pinned wheels) | Built |
-| Hono, zod, cockatiel | pinned 4.13.19, 4.6.7, 4.0.0 | Built |
+| Hono, zod, cockatiel | pinned 4.13.26, 4.6.7, 4.0.0 | Built |
 | Piston (self-hosted), Judge0 1.13.1 (optional) | image digests | M1 |
 | Vercel, Supabase | platform | M1 |
 | Vercel AI SDK, provider SDKs | pinned at adoption | M2 |
