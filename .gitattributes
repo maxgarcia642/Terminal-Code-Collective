@@ -2,5 +2,6 @@
 *.wasm binary
 *.whl binary
 *.png binary
+*.jpg binary
 *.ico binary
 *.zip binary

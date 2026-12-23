@@ -12,6 +12,25 @@ import siteLanguages from "../../src/data/languages.json";
 
 const runnerWith = (...ids) => ({ find: (language) => (ids.includes(language) ? { id: language } : null) });
 
+describe("the page's pictures", () => {
+  const html = readFileSync(`${ROOT}index.html`, "utf8");
+  const named = new Set([...html.matchAll(/(?:src|href)="(\/[^"]+\.(?:png|jpg))"/g)].map((m) => m[1]));
+
+  it("are in public/ and are what their names say", () => {
+    expect([...named].sort()).toEqual(["/keystone-logo.png", "/terminal-matrix-icon.png", "/terminal-matrix-logo.jpg"]);
+    for (const path of named) {
+      const start = readFileSync(`${ROOT}public${path}`).subarray(0, 3).toString("hex");
+      expect(start, path).toBe(path.endsWith(".png") ? "89504e" : "ffd8ff");
+    }
+  });
+
+  it("have their words beside them", () => {
+    const pictures = html.match(/<img\b[^>]*>/g);
+    expect(pictures).toHaveLength(3);
+    for (const picture of pictures) expect(picture).toMatch(/\balt="[^"]+"/);
+  });
+});
+
 describe("where a language runs", () => {
   it("is this page for what the page runs itself, whatever else there is", () => {
     for (const language of Object.keys(IN_BROWSER)) {

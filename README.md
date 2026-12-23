@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/terminal-matrix-logo.jpg" alt="Terminal Matrix: browser terminal, runs old Python, Java, and C++ coursework" width="420">
+</p>
+
 # Terminal-Code-Collective
 
 A Matrix-themed browser terminal that runs Maximiliano Garcia's Python, Java
