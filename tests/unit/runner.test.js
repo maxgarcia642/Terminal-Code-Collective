@@ -8,9 +8,12 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRunner } from "../../runner/server.mjs";
+import { createRunner, loopbackHosts, refusal } from "../../runner/server.mjs";
 import { childEnvironment } from "../../runner/sessions.mjs";
 import { LANGUAGES, detectAll } from "../../runner/languages.mjs";
 import siteLanguages from "../../src/data/languages.json";
@@ -148,6 +151,60 @@ describe("who may reach the runner", () => {
     }
   });
 
+  it("answers an address that cannot be read, and goes on running", async () => {
+    for (const path of ["//", "///", "//["]) expect((await raw({ path })).status, path).toBe(400);
+    expect((await raw({ headers: auth() })).status).toBe(200);
+  });
+
+  it("loses one answer, and goes on running, when a new build takes a file away under it", async () => {
+    const dist = mkdtempSync(join(tmpdir(), "tcc-dist-"));
+    writeFileSync(join(dist, "app.js"), "// the page's code\n");
+    const built = createRunner({ port: 0, toolchains: new Map(), dist });
+    const at = await built.listen();
+    const fetched = () =>
+      new Promise((resolve) => {
+        const req = http.get({ host: "127.0.0.1", port: at, path: "/app.js" }, (res) => {
+          let text = "";
+          res.on("data", (chunk) => (text += chunk));
+          res.on("error", () => {});
+          res.on("close", () => resolve({ status: res.statusCode, whole: res.complete, text }));
+        });
+        req.on("error", () => resolve({ whole: false, text: "" }));
+      });
+    /** One request while `name` of node:fs behaves as if the file had just gone. */
+    const fetchedWith = async (name, stand) => {
+      const real = fs[name];
+      fs[name] = stand(real);
+      syncBuiltinESMExports();
+      try {
+        return await fetched();
+      } finally {
+        fs[name] = real;
+        syncBuiltinESMExports();
+      }
+    };
+    try {
+      // Gone before it is measured, and gone before it is opened.
+      const unmeasured = await fetchedWith("statSync", (real) => (file, ...rest) => real(`${file}.gone`, ...rest));
+      expect(unmeasured).toMatchObject({ status: 500, whole: true });
+      const unopened = await fetchedWith("createReadStream", (real) => (file, ...rest) => real(`${file}.gone`, ...rest));
+      expect(unopened).toMatchObject({ whole: false, text: "" });
+      expect(await fetched()).toEqual({ status: 200, whole: true, text: "// the page's code\n" });
+    } finally {
+      await built.close();
+      rmSync(dist, { recursive: true, force: true });
+    }
+  });
+
+  it("knows its own address without a port when it listens on 80, which browsers leave out", () => {
+    const token = "t".repeat(48);
+    const asked = (host) => ({ method: "GET", headers: { host, origin: `http://${host}`, "x-tcc-token": token } });
+    for (const host of ["127.0.0.1", "localhost", "[::1]", "localhost:80"]) expect(refusal(asked(host), { port: 80, token }), host).toBeNull();
+    expect(refusal(asked("attacker.example"), { port: 80, token })).toMatchObject({ status: 403 });
+    expect(refusal(asked("localhost"), { port: 8787, token })).toMatchObject({ status: 403 });
+    expect(loopbackHosts(8787)).toEqual(["127.0.0.1:8787", "localhost:8787", "[::1]:8787"]);
+  });
+
   it("keeps the runner's other environment variables away from the program", () => {
     const env = childEnvironment({ PATH: "/bin", Path: "C:\\Windows", GH_TOKEN: "x", AWS_SECRET_ACCESS_KEY: "y", TCC_TEST_SECRET: "z", HOME: "/home/a" }, { PYTHONUNBUFFERED: "1" });
     expect(env).toEqual({ PATH: "/bin", Path: "C:\\Windows", HOME: "/home/a", PYTHONUNBUFFERED: "1" });
@@ -225,6 +282,11 @@ describe("every language the runner lists", () => {
 
   it("covers every language the site says the runner provides", () => {
     for (const claimed of siteLanguages.runner) expect(LANGUAGES.map((l) => l.id)).toContain(claimed.language);
+  });
+
+  it("says of each what has to be installed for it, for the page to pass on", async () => {
+    for (const entry of JSON.parse((await raw({ headers: auth() })).text).languages) expect(entry.needs, entry.id).toMatch(/\w/);
+    expect(LANGUAGES.find((l) => l.id === "typescript").needs).toContain("Node.js 23.6 or newer");
   });
 
   for (const language of LANGUAGES) {

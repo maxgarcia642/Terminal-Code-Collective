@@ -5,7 +5,10 @@
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import http from "node:http";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRunner } from "../../runner/server.mjs";
 import { Sessions, formatDuration } from "../../runner/sessions.mjs";
@@ -182,4 +185,34 @@ describe("who may run programs from another page", () => {
     expect(started.status).toBe(2);
     expect(started.stderr).toContain("not an origin");
   });
+
+  it("says at the start who can reach it: its own page only, unless another was named", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "tcc-start-"));
+    const config = join(folder, "settings.json");
+    writeFileSync(config, "{}"); // not the settings of whoever runs this test
+    /** What a runner started for real prints, up to its last line. */
+    const printed = (...args) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [SERVER, "--config", config, "--port", "0", "--languages", "javascript", ...args], { windowsHide: true });
+        let text = "";
+        const timer = setTimeout(() => child.kill(), 20_000);
+        child.stdout.on("data", (chunk) => {
+          text += chunk;
+          if (text.includes("Press Ctrl+C")) child.kill();
+        });
+        child.on("error", reject);
+        child.on("exit", () => {
+          clearTimeout(timer);
+          resolve(text);
+        });
+      });
+    try {
+      expect(await printed()).toContain("Only this page can reach the runner.");
+      const named = await printed("--allow-exec-origin", KEYSTONE);
+      expect(named).toContain(`also runs programs for: ${KEYSTONE}`);
+      expect(named).toContain("Only this page and the ones named above can reach the runner.");
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

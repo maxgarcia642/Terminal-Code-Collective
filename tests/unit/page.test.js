@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { ROOT } from "./_env.js";
-import { IN_BROWSER, runMode } from "../../src/runMode.js";
+import { IN_BROWSER, runMode, whyUnavailable } from "../../src/runMode.js";
 import { idleInputAction, latestOnly, queuedLineLabel, settledWithin } from "../../src/inputBox.js";
 import { createTurtleWindow } from "../../src/turtle-canvas.js";
 import siteLanguages from "../../src/data/languages.json";
@@ -59,6 +59,49 @@ describe("where a language runs", () => {
     for (const { language } of siteLanguages.runner) {
       if (language === "sql" || Object.hasOwn(IN_BROWSER, language)) continue;
       expect(runMode(language, { batchConfigured: true }), language).toBe("batch");
+    }
+  });
+});
+
+describe("a language that cannot run from here", () => {
+  /** A connected runner that reports these languages. */
+  const connected = (...entries) => ({ languages: entries, find: (language) => entries.find((l) => l.id === language && l.available) ?? null });
+  const told = (...args) => {
+    const why = whyUnavailable(...args);
+    return `${why.title}\n${why.lines.join("\n")}`;
+  };
+
+  it("needs the local runner, and is told how to start it, while there is none", () => {
+    for (const { language } of siteLanguages.runner) {
+      if (Object.hasOwn(IN_BROWSER, language)) continue;
+      expect(runMode(language), language).toBe("unavailable");
+      expect(whyUnavailable(language, "Your code"), language).toMatchObject({ badge: "needs the local runner", status: "Needs the local runner", title: "Your code needs the local runner" });
+      expect(told(language, "Your code"), language).toContain("npm run local");
+    }
+  });
+
+  it("is told what to install when the runner is there and did not find it, not to start the runner", () => {
+    const runner = connected({ id: "java", label: "Java", available: false, needs: "a JDK, both javac and java" });
+    expect(runMode("java", { runner })).toBe("unavailable");
+    expect(whyUnavailable("java", "Java collective", runner)).toMatchObject({ badge: "not found on this computer", title: "Java was not found on this computer" });
+    expect(told("java", "Java collective", runner)).toContain("a JDK, both javac and java");
+    expect(told("java", "Java collective", runner)).not.toMatch(/npm|needs the local runner/);
+    // A runner that does not list the language at all.
+    expect(whyUnavailable("sql", "SQL", runner)).toMatchObject({ badge: "not found on this computer", title: "SQL was not found on this computer" });
+  });
+
+  it("is told of the setting when the runner's settings leave it out", () => {
+    const runner = connected({ id: "rust", label: "Rust", available: false, off: true, needs: "Rust's compiler, rustc" });
+    expect(whyUnavailable("rust", "Rust", runner).badge).toBe("turned off in the runner's settings");
+    expect(told("rust", "Rust", runner)).toMatch(/"languages" setting leaves Rust out[^]*--print-config/);
+  });
+
+  it("is not promised a compiler that no runner has", () => {
+    for (const runner of [null, connected({ id: "java", label: "Java", available: true })]) {
+      expect(runMode("go", { runner })).toBe("unavailable");
+      expect(whyUnavailable("go", "Go", runner)).toMatchObject({ badge: "cannot run here", title: "Go cannot run here" });
+      expect(told("go", "Go", runner)).toContain("This page runs Python, JavaScript and Brainfuck; the local runner adds\nJava, C, C++, Rust, TypeScript and SQL.");
+      expect(told("go", "Go", runner)).not.toContain("npm");
     }
   });
 });

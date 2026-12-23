@@ -22,6 +22,9 @@ hosting build has no compiler, and record the source hash beside it.
 - STOP terminates the worker: WebAssembly that is computing cannot be
   interrupted from outside, and terminating is instant.
 - Uploaded C or C++ in the custom tab still runs in batch mode on the backend.
+  (Since the local runner came, on 21 November 2026: on the person's own
+  computer when the runner is connected, and on a hosted engine only where the
+  site has one. `src/runMode.js`.)
 - Editing the C++ source without running `npm run build:wasm` fails
   `npm test`, because the recorded hash no longer matches.
 

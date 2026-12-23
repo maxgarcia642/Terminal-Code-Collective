@@ -11,6 +11,7 @@ import http from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createRunner } from "../../runner/server.mjs";
 import { loadWorkspaces } from "../../runner/workspaces.mjs";
 import { argumentProblem, CONNECTOR_LIMITS, loadConnectors } from "../../runner/connectors.mjs";
@@ -395,6 +396,20 @@ describe("the workspaces file", () => {
   it("refuses a server that lives inside a workspace", () => {
     expect(() => one({ args: [join(root, "src", "server.mjs")] })).toThrow(/inside a workspace/);
     expect(() => one({ args: ["src/server.mjs"], cwd: root })).toThrow(/inside a workspace/);
+  });
+
+  it("sees a file in a workspace however an argument spells it", () => {
+    const server = join(root, "src", "server.mjs");
+    for (const arg of [`--config=${server}`, "--config=copy/src/server.mjs", pathToFileURL(server).href, `--import=${pathToFileURL(server).href}`]) {
+      expect(() => one({ args: [fake, arg] }), arg).toThrow(/inside a workspace/);
+    }
+    // What is no such file is only text to the runner.
+    const plain = [fake, `--config=${configPath}`, "--name=", "--level=3", "file:///nowhere/at/all", "a=copy/src/none.mjs"];
+    expect(one({ args: plain })[0].args).toEqual(plain);
+  });
+
+  it("refuses a program given by part of a path, which could mean one in a workspace", () => {
+    for (const command of ["../copy/bin/server", "./server", "copy/bin/server"]) expect(() => one({ command }), command).toThrow(/"command" must be one plain word, or the full path/);
   });
 
   it("refuses an entry without a list of tools", () => {

@@ -32,6 +32,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { StringDecoder } from "node:string_decoder";
 import { isDeepStrictEqual } from "node:util";
 import { childEnvironment, killTree } from "./sessions.mjs";
@@ -80,12 +81,27 @@ function inside(root, path) {
   return rel.startsWith("..") || isAbsolute(rel) ? null : rel;
 }
 
+/** The files an argument may name: all of it, what follows its first "=", and either written as a file: address. */
+function pathsIn(arg) {
+  const spelled = arg.includes("=") ? [arg, arg.slice(arg.indexOf("=") + 1)] : [arg];
+  return spelled.flatMap((text) => {
+    if (!/^file:/i.test(text)) return text === "" ? [] : [text];
+    try {
+      return [fileURLToPath(text)];
+    } catch {
+      return [];
+    }
+  });
+}
+
 function serverOf(name, raw, roots, home) {
   const where = `MCP server "${name}"`;
   if (!NAME.test(name)) throw new Error(`an MCP server's name must be letters, digits, - or _: "${name}"`);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${where} must be an object`);
   const { command } = raw;
-  const plainWord = typeof command === "string" && SAFE_WORD.test(command) && !isAbsolute(command);
+  // One word, looked up on PATH. A path that is not whole would mean another
+  // program from another folder, and would not be held against the workspaces.
+  const plainWord = typeof command === "string" && SAFE_WORD.test(command) && !isAbsolute(command) && !command.includes("/");
   const fullPath = typeof command === "string" && isAbsolute(command) && PLAIN_TEXT.test(command) && existsSync(command) && statSync(command).isFile();
   if (!plainWord && !fullPath) throw new Error(`${where}: "command" must be one plain word, or the full path of a program that exists`);
   const args = raw.args ?? [];
@@ -117,9 +133,8 @@ function serverOf(name, raw, roots, home) {
   // The program, its folder and every argument that is a file or folder must
   // lie outside every workspace: the team edits workspaces, then calls tools.
   const places = [cwd, ...(fullPath ? [command] : [])];
-  for (const arg of args) {
-    if (arg === "") continue;
-    const candidate = isAbsolute(arg) ? arg : resolve(cwd, arg);
+  for (const path of args.flatMap(pathsIn)) {
+    const candidate = isAbsolute(path) ? path : resolve(cwd, path);
     if (existsSync(candidate)) places.push(candidate);
   }
   for (const place of places) {

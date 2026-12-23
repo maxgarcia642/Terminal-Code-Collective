@@ -112,6 +112,9 @@ export const DEFAULT_C_STANDARD = "c17";
 export const DEFAULT_CPP_STANDARD = "c++17";
 export const DEFAULT_RUST_EDITION = "2021";
 
+/** What a person installs to get C or C++. */
+const NATIVE_NEEDS = WINDOWS ? "GCC, Clang, or Visual Studio with its C++ tools" : "GCC or Clang";
+
 /** How detectNative looks for compilers. Tests hand it their own. */
 const LOOK = { firstWorking, findVcvars, given };
 
@@ -208,8 +211,9 @@ function nativePlan(tool, source, cxx) {
 /**
  * The table. `detect(options, problems)` returns { version, ...tool } or null;
  * `options` is what toolchainOptions() in settings.mjs makes of the settings,
- * and a command it names is the only one tried. `plan(tool)` returns
- * { file, compile?, script?, run, env? }.
+ * and a command it names is the only one tried. `needs` is what a person has to
+ * install for it, for the page to say when it was not found. `plan(tool)`
+ * returns { file, compile?, script?, run, env? }.
  */
 export const LANGUAGES = [
   {
@@ -217,6 +221,7 @@ export const LANGUAGES = [
     label: "Python",
     extensions: ["py"],
     input: "input()",
+    needs: "Python 3",
     detect: (options = {}, problems = []) =>
       options.commands?.python
         ? given(options.commands.python, ["--version"], "pythonCommand", problems)
@@ -232,6 +237,7 @@ export const LANGUAGES = [
     label: "JavaScript (Node.js)",
     extensions: ["js", "mjs", "cjs"],
     input: "readline",
+    needs: "Node.js",
     detect: () => {
       const v = nodeMajorMinor(process.execPath);
       return v ? { command: process.execPath, version: `Node.js ${v.version}` } : null;
@@ -243,6 +249,7 @@ export const LANGUAGES = [
     label: "TypeScript (Node.js type stripping)",
     extensions: ["ts", "mts"],
     input: "readline",
+    needs: "Node.js 23.6 or newer to start the runner with",
     detect: () => {
       const v = nodeMajorMinor(process.execPath);
       // Node runs .ts files directly, erasing the types, from 23.6.
@@ -256,6 +263,7 @@ export const LANGUAGES = [
     label: "Java",
     extensions: ["java"],
     input: "Scanner(System.in)",
+    needs: "a JDK, both javac and java",
     detect: (options = {}, problems = []) => {
       const named = options.commands ?? {};
       const javac = named.javac ? given(named.javac, ["-version"], "javacCommand", problems) : firstWorking([["javac", "-version"]]);
@@ -283,6 +291,7 @@ export const LANGUAGES = [
     label: "C",
     extensions: ["c"],
     input: "scanf / fgets",
+    needs: NATIVE_NEEDS,
     detect: (options, problems) => detectNative(false, options, problems),
     plan: (tool) => ({ file: "main.c", ...nativePlan(tool, "main.c", false) }),
   },
@@ -291,6 +300,7 @@ export const LANGUAGES = [
     label: "C++",
     extensions: ["cpp", "cc", "cxx"],
     input: "cin",
+    needs: NATIVE_NEEDS,
     detect: (options, problems) => detectNative(true, options, problems),
     plan: (tool) => ({ file: "main.cpp", ...nativePlan(tool, "main.cpp", true) }),
   },
@@ -299,6 +309,7 @@ export const LANGUAGES = [
     label: "Rust",
     extensions: ["rs"],
     input: "stdin().read_line",
+    needs: "Rust's compiler, rustc",
     detect: (options = {}, problems = []) => {
       const tool = options.commands?.rustc ? given(options.commands.rustc, ["--version"], "rustcCommand", problems) : firstWorking([["rustc", "--version"]]);
       return tool ? { ...tool, edition: options.rustEdition || DEFAULT_RUST_EDITION } : null;
@@ -314,6 +325,7 @@ export const LANGUAGES = [
     label: "SQL (PostgreSQL in PGlite)",
     extensions: ["sql"],
     input: "\\prompt 'text' name, then :'name'",
+    needs: "this project's own packages, which npm ci installs",
     detect: () => {
       const pglite = packageVersion("@electric-sql", "pglite");
       const pgtap = packageVersion("@electric-sql", "pglite-pgtap");
@@ -375,6 +387,7 @@ export function describe(found) {
       label: language.label,
       extensions: language.extensions,
       input: language.input,
+      needs: language.needs,
       available: Boolean(hit),
       // Turned off in the settings, as opposed to not installed.
       ...(found.off?.has(language.id) ? { off: true } : {}),

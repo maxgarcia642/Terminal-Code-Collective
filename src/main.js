@@ -14,7 +14,7 @@ import { LiveSession } from "./live/session.js";
 import { connectRunner } from "./live/runner.js";
 import { runBatch, batchConfigured, fetchRuntimes } from "./batch.js";
 import { analyze, formatReport } from "./analysis/analyze.js";
-import { runMode } from "./runMode.js";
+import { runMode, whyUnavailable } from "./runMode.js";
 import { idleInputAction, latestOnly, queuedLineLabel, settledWithin } from "./inputBox.js";
 import {
   BUILT_IN,
@@ -234,17 +234,10 @@ async function executeCode() {
   if (src.run === "runner") return runOnThisComputer(src);
   if (src.run === "batch") return runOnBackend(src);
 
-  banner(`${src.label} needs the local runner`);
-  terminal.write(
-    YELLOW(
-      `${src.label} cannot run inside a browser page, so it runs on your own computer with the\r\n` +
-        "compiler or interpreter you already have. Get the code, then in its folder:\r\n\r\n" +
-        "    npm ci\r\n    npm run local\r\n\r\n" +
-        "and open the address it prints. You then type into this terminal as usual.\r\n" +
-        "(Python, JavaScript and the C++ collective need nothing: they run right here.)\r\n",
-    ),
-  );
-  setStatus("Needs the local runner");
+  const why = whyUnavailable(src.language, src.label, runner);
+  banner(why.title);
+  terminal.write(YELLOW(why.lines.map((line) => `${line}\r\n`).join("")));
+  setStatus(why.status);
 }
 
 /**
@@ -415,9 +408,13 @@ function showDetected(detected, withMethod) {
   if (!langDisplay) return;
   const displayName = getLanguageDisplayName(detected.key);
   const cls = detected.confidence >= 90 ? "high" : detected.confidence >= 70 ? "medium" : "low";
-  const mode = { "live-python": "live, in this page", "live-script": "live, in this page", runner: "live, on this computer", batch: "hosted engine", unavailable: "needs the local runner" }[
-    runModeFor(detected.key)
-  ];
+  const mode = {
+    "live-python": "live, in this page",
+    "live-script": "live, in this page",
+    runner: "live, on this computer",
+    batch: "hosted engine",
+    unavailable: whyUnavailable(detected.key, displayName, runner).badge,
+  }[runModeFor(detected.key)];
   const how = withMethod ? ` via ${detected.method}` : "";
   langDisplay.innerHTML = `<span class="lang-badge ${cls}">${displayName}</span> <span class="confidence">(${detected.confidence}%${how} · ${mode})</span>`;
 }
@@ -490,7 +487,7 @@ function describeRunner() {
     return;
   }
   const found = runner.languages.filter((l) => l.available);
-  const missing = runner.languages.filter((l) => !l.available && !l.off).map((l) => l.label);
+  const missing = runner.languages.filter((l) => !l.available && !l.off).map((l) => (l.needs ? `${l.label} (needs ${l.needs})` : l.label));
   const off = runner.languages.filter((l) => l.off).map((l) => l.label);
   status.textContent = `The local runner is connected. Found on this computer: ${found.length} of ${runner.languages.length}.`;
   list.replaceChildren(

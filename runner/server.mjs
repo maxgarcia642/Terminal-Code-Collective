@@ -105,7 +105,9 @@ export function bodyLimits({ maxSourceBytes, maxStdinBytes }) {
 
 /** The Host headers this runner answers to: its own loopback address, by IP or by name. */
 export function loopbackHosts(port) {
-  return [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`];
+  const names = ["127.0.0.1", "localhost", "[::1]"];
+  // A browser leaves http's own port out of the address, and out of Host with it.
+  return [...names.map((name) => `${name}:${port}`), ...(port === 80 ? names : [])];
 }
 
 const MIME = {
@@ -355,23 +357,33 @@ export function createRunner({
     }
     res.writeHead(200, { "Content-Type": type, "Content-Length": statSync(file).size, "Cache-Control": "no-cache", ...PAGE_HEADERS });
     if (req.method === "HEAD") return res.end();
-    createReadStream(file).pipe(res);
+    // A build may replace the file between that look and this one.
+    createReadStream(file).on("error", () => res.destroy()).pipe(res);
+  }
+
+  /** One request that went wrong is answered as such. Nothing may be thrown past here: it would end the runner, and every program it runs. */
+  function failed(res, err) {
+    if (res.headersSent) return res.destroy();
+    return send(res, err instanceof SessionError ? err.status : 500, { error: err instanceof SessionError ? err.message : "The runner failed to handle that request." });
   }
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url || "/", "http://127.0.0.1");
+    let url;
+    try {
+      url = new URL(req.url || "/", "http://127.0.0.1");
+    } catch {
+      return send(res, 400, { error: "That address cannot be read." }); // "//", for one
+    }
     if (url.pathname === "/exec" || url.pathname.startsWith("/exec/")) {
-      api(req, res, url).catch((err) => {
-        if (res.headersSent) return res.destroy();
-        send(res, err instanceof SessionError ? err.status : 500, { error: err instanceof SessionError ? err.message : "The runner failed to handle that request." });
-      });
+      api(req, res, url).catch((err) => failed(res, err));
     } else if (work && (url.pathname === "/work" || url.pathname.startsWith("/work/"))) {
-      workApi(req, res, url).catch(() => {
-        if (res.headersSent) return res.destroy();
-        send(res, 500, { error: "The runner failed to handle that request." });
-      });
+      workApi(req, res, url).catch((err) => failed(res, err));
     } else {
-      page(req, res, url);
+      try {
+        page(req, res, url);
+      } catch (err) {
+        failed(res, err);
+      }
     }
   });
 
@@ -398,6 +410,13 @@ export function createRunner({
         server.closeAllConnections?.();
       }),
   };
+}
+
+/** Why the runner could not start listening, in words. */
+function listenProblem(error, port) {
+  if (error.code === "EADDRINUSE") return `port ${port} is in use, perhaps by a runner that is still open. Close that, or name another port with --port.`;
+  if (error.code === "EACCES") return `this computer does not let it use port ${port}. Name another port with --port.`;
+  return error.message;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -429,7 +448,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let connectors = [];
   if (settings.workspaces) {
     try {
-      workspaces = loadWorkspaces(settings.workspaces);
+      workspaces = loadWorkspaces(settings.workspaces, process.env, { settingsFiles: resolved.files.filter((file) => file.state === "read").map((file) => file.path) });
       connectors = loadConnectors(settings.workspaces, workspaces);
     } catch (error) {
       stopWith(`Workspace mode was not started: ${error.message}`);
@@ -452,7 +471,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ...(token ? { token } : {}),
   });
   const execOrigins = settings.execOrigins;
-  const actual = await runner.listen();
+  let actual;
+  try {
+    actual = await runner.listen();
+  } catch (error) {
+    stopWith(`The runner was not started: ${listenProblem(error, settings.port)}`);
+  }
   const found = describe(runner.sessions.toolchains);
   console.log(`Terminal Code Collective · local runner`);
   console.log(`  open  http://127.0.0.1:${actual}/`);
@@ -482,7 +506,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`    pairing code: ${runner.token}`);
     console.log(`    Give the pairing code only to the program you want to let in.${runner.work ? " A check runs the workspace's own code with your rights." : ""}`);
   }
-  console.log(`  Only this page can reach the runner. Press Ctrl+C to stop it.`);
+  const named = execOrigins.length > 0 || (runner.work !== null && allowOrigins.length > 0);
+  console.log(`  Only this page${named ? " and the ones named above" : ""} can reach the runner. Press Ctrl+C to stop it.`);
   const stop = () => runner.close().then(() => process.exit(0));
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);

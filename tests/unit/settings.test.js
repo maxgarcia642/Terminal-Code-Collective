@@ -3,8 +3,9 @@
 // reaching the part of the runner it is meant for.
 
 import { describe, it, expect, afterAll } from "vitest";
+import { once } from "node:events";
 import http from "node:http";
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, win32 } from "node:path";
@@ -407,6 +408,31 @@ describe("the runner started with settings", () => {
     expect(stopped.status).toBe(2);
     expect(stopped.stderr).toContain("The runner was not started: policy (TCC_POLICY) enforces a value that is not valid (maxSessions must be");
     expect(run(["--help"], { TCC_POLICY: p.extraPolicy }).status).toBe(0);
+  });
+
+  it("says in words that its port is taken, and stops", async () => {
+    const p = place();
+    p.write(p.userFile, {});
+    const other = createServer().listen(0, "127.0.0.1");
+    await once(other, "listening");
+    const { port } = other.address();
+    try {
+      const started = run(["--port", String(port), "--languages", "javascript"], { TCC_CONFIG: p.userFile });
+      expect(started.status).toBe(2);
+      expect(started.stderr).toContain(`The runner was not started: port ${port} is in use`);
+      expect(started.stderr).not.toMatch(/\n\s+at /);
+    } finally {
+      other.close();
+    }
+  });
+
+  it("does not start workspace mode when its own settings file lies in a workspace", () => {
+    const p = place();
+    p.write(join(p.root, "workspaces.json"), { workspaces: [{ name: "home", root: p.home }] });
+    p.write(p.userFile, { workspaces: join(p.root, "workspaces.json") });
+    const started = run(["--port", "0", "--languages", "javascript"], { TCC_CONFIG: p.userFile });
+    expect(started.status).toBe(2);
+    expect(started.stderr).toMatch(/Workspace mode was not started: the settings file .*settings\.json lies inside workspace "home"/);
   });
 
   it("will not start with an option it does not have, or a token that could change its page", () => {
